@@ -1,0 +1,31 @@
+# Rendering-capable worker image (Phase 5 / H1). Use ONLY for the Celery worker
+# that serves the `render`-enabled queue — the base Dockerfile stays lean for the
+# web (gunicorn) and beat services, which never launch a browser.
+#
+# Build:  docker build -f Dockerfile.render -t crawler-render ./backend
+# Run  :  celery -A config worker -Q render --concurrency <RENDER_MAX_CONCURRENCY>
+#         with RENDER_ENABLED=1 in the environment.
+#
+# The base python:3.13-slim image lacks the shared libraries Chromium needs;
+# `playwright install --with-deps chromium` pulls both the browser binary and
+# those OS packages (libnss3, libatk, libgbm, fonts, …). This is exactly the
+# weight we keep OUT of the base image.
+FROM python:3.13-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    # Bake the browser into a predictable, image-baked location.
+    PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers
+
+WORKDIR /app
+
+COPY requirements.txt requirements-render.txt ./
+RUN pip install --no-cache-dir -r requirements-render.txt \
+    && python -m playwright install --with-deps chromium
+
+COPY . .
+
+# Rendering is opt-in; the queue worker turns it on explicitly.
+ENV RENDER_ENABLED=1
+
+CMD ["celery", "-A", "config", "worker", "-Q", "render", "--concurrency", "2"]

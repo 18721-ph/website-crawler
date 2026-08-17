@@ -1,0 +1,93 @@
+# Orchestrates both halves of the repo (stays at root). Build context for the
+# Django services is ./backend; the React app is built separately (frontend/).
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: crawler
+      POSTGRES_USER: crawler
+      POSTGRES_PASSWORD: crawler
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U crawler"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+  web:
+    build: ./backend
+    command: sh -c "python manage.py migrate && python manage.py runserver 0.0.0.0:8000"
+    environment: &app_env
+      POSTGRES_HOST: postgres
+      POSTGRES_DB: crawler
+      POSTGRES_USER: crawler
+      POSTGRES_PASSWORD: crawler
+      REDIS_URL: redis://redis:6379/0
+      DJANGO_DEBUG: "1"
+      # Phase 9 origin lockdown — config values, never hardcoded in code.
+      DJANGO_ALLOWED_HOSTS: "localhost,127.0.0.1"
+      PORTAL_ORIGIN: "https://portal.internalportal.com"
+      CRAWLER_ORIGIN: "http://localhost:8000"
+      JWT_HANDOFF_SECRET: "local-dev-shared-secret-please-override-in-real-envs"
+      # Only ./backend is mounted as /app, so point the SPA dist at its own mount.
+      FRONTEND_DIST_DIR: /app/frontend_dist
+      # Dev-only session bypass — passed through from the host/.env, default OFF
+      # (opt-in, never ambient). Only valid with DEBUG=1 (gateway.E001 enforces).
+      DEV_AUTH_BYPASS_ENABLED: ${DEV_AUTH_BYPASS_ENABLED:-0}
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./backend:/app
+      # The built React SPA (repo-root/frontend/dist) mounted read-only for the
+      # gateway's spa_index + staticfiles to serve. Run `npm run build` first.
+      - ./frontend/dist:/app/frontend_dist:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  worker:
+    # Render-capable image (Playwright + Chromium): JS-heavy merchant sites are
+    # rendered INLINE during the crawl (RENDER_ENABLED=1). The web/beat services
+    # stay on the lean base image — they never render. A dedicated `render`
+    # QUEUE + worker is the documented scaling follow-up (phase10-hardening.md
+    # H5); for now a single worker renders inline.
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.render
+    command: celery -A config worker --loglevel=info
+    environment:
+      <<: *app_env
+      RENDER_ENABLED: "1"
+      # Measured ceiling (docs/loadtest-baseline.md §4): ~1 render per 2 CPUs.
+      RENDER_MAX_CONCURRENCY: ${RENDER_MAX_CONCURRENCY:-2}
+    volumes:
+      - ./backend:/app
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  beat:
+    build: ./backend
+    command: celery -A config beat --loglevel=info
+    environment: *app_env
+    volumes:
+      - ./backend:/app
+    depends_on:
+      redis:
+        condition: service_healthy
+
+volumes:
+  pgdata:
