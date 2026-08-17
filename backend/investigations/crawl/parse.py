@@ -471,6 +471,196 @@ def is_verified_policy(text: str, matched: list[str], score: float) -> bool:
     return score >= POLICY_SIGNAL_THRESHOLD and len(text) >= POLICY_MIN_TEXT_LENGTH
 
 
+# ===========================================================================
+# v1.6 — content zoning, document-type taxonomy (topic dominance), policy index
+#
+# Motivation (KLYYR benchmark): a single policy document scores high for MANY
+# required types (a privacy policy full-texts to shipping 1.0, cookie 1.0 …
+# because it cross-references them). Selection was surviving on anchor/URL
+# ranking alone. v1.6 adds a CONTENT-driven document TYPE — computed on the MAIN
+# content (footer/nav stripped) — so a page is assigned to the type it is
+# *primarily about*, and an opt-out/"Your Privacy Choices" page is typed
+# `privacy_choices`, never the primary privacy policy.
+#
+# DISCOVERED_DOCUMENT_TYPE (what a page IS) is deliberately SEPARATE from the
+# five REQUIRED compliance categories (what we score). The registry is extensible.
+# ===========================================================================
+
+def extract_main_text(html: str) -> tuple[str, bool]:
+    """Return (main_content_text, zoned). Strips script/style, then prefers a
+    semantic <main>/<article>/[role=main]; failing that, drops nav/footer/header/
+    aside chrome. This is what keeps footer 'Privacy · Terms · Shipping' link text
+    from dominating a document's TYPE classification (v1.6)."""
+    s = soup(html)
+    for tag in s(["script", "style", "noscript", "template"]):
+        tag.decompose()
+    region = s.find("main") or s.find(attrs={"role": "main"}) or s.find("article")
+    if region is not None:
+        txt = re.sub(r"\s+", " ", region.get_text(" ")).strip()
+        if len(txt) >= 200:
+            return txt, True
+    for tag in s(["nav", "footer", "header", "aside"]):
+        tag.decompose()
+    body = s.find("body") or s
+    return re.sub(r"\s+", " ", body.get_text(" ")).strip(), False
+
+
+def extract_headings(html: str, limit: int = 8) -> list[str]:
+    """h1/h2/h3 text — evidence for the debug trace and a topic signal."""
+    s = soup(html)
+    out = []
+    for h in s.find_all(["h1", "h2", "h3"]):
+        t = re.sub(r"\s+", " ", h.get_text(" ")).strip()
+        if t and t not in out:
+            out.append(t)
+        if len(out) >= limit:
+            break
+    return out
+
+
+# Maps a required compliance category → its document-type, and back. The five
+# required categories are unchanged; these are just the type LABELS.
+REQUIRED_TO_DOCTYPE = {
+    "privacy": "privacy_policy", "terms": "terms", "refund_return": "refund_return",
+    "shipping": "shipping_delivery", "cookie": "cookie",
+}
+CONTENTTYPE_TO_DOCTYPE = {
+    "privacy": "privacy_policy", "terms": "terms", "refund_return": "refund_return",
+    "shipping": "shipping_delivery", "cookie": "cookie",
+}
+
+# Extensible document-type registry. `content_type` (when present) points at the
+# POLICY_CONTENT_SIGNALS set used to CONFIRM the type by content; types without
+# one (subscription/sms/accessibility/legal_notice) are best-effort, context-led.
+# `required` links a discovered type to a required compliance category (or None).
+DISCOVERED_TYPES = {
+    "privacy_policy": {"phrases": ("privacy policy", "privacy notice", "privacy statement",
+                                   "data protection policy", "data protection notice"),
+                       "content_type": "privacy", "required": "privacy"},
+    "privacy_choices": {"phrases": ("your privacy choices", "privacy choices",
+                                    "do not sell", "do not share", "data sharing opt",
+                                    "sale of personal", "sale or sharing of personal",
+                                    "limit the use of my"),
+                        "content_type": "privacy", "required": None},
+    "terms": {"phrases": ("terms of service", "terms of use", "terms and conditions",
+                          "terms & conditions", "conditions of use", "user agreement"),
+              "content_type": "terms", "required": "terms"},
+    "refund_return": {"phrases": ("refund policy", "return policy", "returns policy",
+                                  "returns and refunds", "returns & refunds",
+                                  "cancellation policy", "return & refund"),
+                      "content_type": "refund_return", "required": "refund_return"},
+    "shipping_delivery": {"phrases": ("shipping policy", "delivery policy",
+                                      "shipping and delivery", "shipping & delivery",
+                                      "delivery information", "shipping information"),
+                          "content_type": "shipping", "required": "shipping"},
+    "cookie": {"phrases": ("cookie policy", "cookies policy", "cookie notice", "cookies notice"),
+               "content_type": "cookie", "required": "cookie"},
+    "subscription_terms": {"phrases": ("subscription terms", "subscription policy",
+                                       "auto-renew", "recurring billing", "cancel anytime subscription"),
+                           "content_type": None, "required": None},
+    "sms_terms": {"phrases": ("sms terms", "text message terms", "messaging terms",
+                              "sms policy", "mobile message"),
+                  "content_type": None, "required": None},
+    "accessibility": {"phrases": ("accessibility statement", "accessibility policy",
+                                  "wcag", "accessibility commitment", "accessibility"),
+                      "content_type": None, "required": None},
+    "legal_notice": {"phrases": ("legal notice", "imprint", "impressum",
+                                 "who operates"),
+                     "content_type": None, "required": None},
+}
+# Choices/opt-out language that marks a privacy page as privacy_choices, not the
+# primary privacy policy — even if it contains data-collection language.
+_CHOICES_PHRASES = DISCOVERED_TYPES["privacy_choices"]["phrases"]
+
+
+def _content_supports(dtype: str, content_scores: dict, main_text: str) -> bool:
+    ct = DISCOVERED_TYPES[dtype].get("content_type")
+    if ct is None:                       # no content model → context-led type
+        return True
+    return content_scores.get(ct, 0.0) >= POLICY_SIGNAL_THRESHOLD \
+        and len(main_text) >= POLICY_MIN_TEXT_LENGTH
+
+
+def _content_dominant(content_scores: dict):
+    """The single content-type a page is PRIMARILY about, or None if ambiguous —
+    a clear top score with a margin over the runner-up (topic dominance)."""
+    ranked = sorted(content_scores.items(), key=lambda kv: kv[1], reverse=True)
+    if not ranked or ranked[0][1] < POLICY_SIGNAL_THRESHOLD:
+        return None
+    top_t, top_s = ranked[0]
+    second = ranked[1][1] if len(ranked) > 1 else 0.0
+    return top_t if (top_s >= 0.6 or top_s - second >= 0.2) else None
+
+
+def classify_document_type(url: str, anchor: str, title: str, main_text: str):
+    """Assign a page its primary DOCUMENT TYPE from content + context, with
+    negative/competing evidence. Returns (doc_type|None, confidence 0-1,
+    evidence[], content_scores{}). Content (on MAIN text) leads; title/anchor
+    support and disambiguate; footer/nav is already stripped upstream."""
+    ctx = _tokenize(f"{title or ''} {anchor or ''}")
+    low_main = (main_text or "").lower()
+    content = {ct: classify_policy_content(main_text, ct)[1] for ct in POLICY_TYPES}
+
+    named = {dt: [p for p in spec["phrases"] if p in ctx]
+             for dt, spec in DISCOVERED_TYPES.items()}
+    named = {dt: hits for dt, hits in named.items() if hits}
+
+    # 1) privacy_choices: the page is LABELLED an opt-out / do-not-sell / "Your
+    #    Privacy Choices" page (title/anchor). We key on CONTEXT, not body text —
+    #    a Cookie or Terms page that merely *links to* "Privacy Choices" must not
+    #    be mistyped. A body genuinely dominated by opt-out language (short page,
+    #    do-not-sell wording, no full privacy content) also qualifies.
+    choices = [p for p in _CHOICES_PHRASES if p in ctx]
+    body_choices = (not named   # only when the page isn't already clearly labelled
+                    and any(p in low_main for p in _CHOICES_PHRASES[:6])
+                    and content["privacy"] < 0.6 and len(main_text) < 3000)
+    if (choices or body_choices) and not ("privacy_policy" in named and content["privacy"] >= 0.6):
+        why = choices or [p for p in _CHOICES_PHRASES[:6] if p in low_main]
+        return "privacy_choices", 0.85, [f"opt-out/choices page: {why[:2]}"], content
+
+    # 2) a single clearly-named type whose content supports it (or is context-led)
+    supported = [dt for dt in named if _content_supports(dt, content, main_text)]
+    if len(supported) == 1:
+        dt = supported[0]
+        ct = DISCOVERED_TYPES[dt].get("content_type")
+        conf = round(min(1.0, 0.75 + 0.25 * content.get(ct or "", 0.0)), 3)
+        return dt, conf, [f"labelled '{named[dt][0]}'" + (f" + content {content[ct]:.2f}" if ct else "")], content
+    if len(supported) > 1:                # multiple labels → content-dominant wins
+        dt = max(supported, key=lambda d: content.get(DISCOVERED_TYPES[d].get("content_type") or "", 0.0))
+        return dt, 0.7, [f"multiple labels {list(named)}; content-dominant"], content
+
+    # 3) no clear label → pure content dominance (topic dominance)
+    ct = _content_dominant(content)
+    if ct is not None:
+        return CONTENTTYPE_TO_DOCTYPE[ct], round(content[ct], 3), \
+            [f"content-dominant: {ct} ({content[ct]:.2f})"], content
+
+    # 4) named but content didn't confirm (subscription/sms/accessibility/…)
+    if named:
+        dt = next(iter(named))
+        return dt, 0.5, [f"labelled '{named[dt][0]}' (no content model)"], content
+
+    # 5) generic legal/policy page
+    if any(_token_present(ctx, t) for t in _LEGALISH_TOKENS):
+        return "other_legal", 0.4, ["generic legal/policy label"], content
+    return None, 0.0, [], content
+
+
+def is_policy_index(links: list[dict], text: str = "") -> bool:
+    """Structural detection of a policy/legal INDEX page: several DISTINCT internal
+    links whose anchors name policy/legal documents. No hardcoded URL — a page
+    qualifies by exposing a structured list of legal destinations."""
+    policy_dests = set()
+    for ln in links or []:
+        anchor = _tokenize(ln.get("text", ""))
+        hit = any(any(p in anchor for p in spec["phrases"]) for spec in DISCOVERED_TYPES.values()) \
+            or any(_token_present(anchor, t) for t in ("privacy", "terms", "refund", "returns",
+                                                       "shipping", "delivery", "cookie", "policy", "legal"))
+        if hit:
+            policy_dests.add(dedup_key(ln.get("url", "")))
+    return len(policy_dests) >= 4        # a structured list, not one stray footer link
+
+
 def detect_bot_challenge(html: str, http_status: int | None) -> bool:
     low = (html or "").lower()
     strong = any(m in low for m in BOT_CHALLENGE_MARKERS)

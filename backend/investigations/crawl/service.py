@@ -12,6 +12,7 @@ decided by what happens when we FETCH it — never by the link existing.
 
 from urllib.parse import urljoin, urlsplit
 
+from .._version import crawler_version
 from ..domain_utils import is_subdomain_of, registrable_domain
 from ..net.fetch import FetchError, redis_rate_limit, safe_fetch
 from ..net.guard import SSRFBlockedError
@@ -26,6 +27,7 @@ MAX_CANDIDATES_PER_TYPE = 5    # fetch at most the top-N ranked candidates per t
 MAX_POLICY_RENDERS = 8         # per-investigation render budget for policy candidates
 MAX_DISCOVERED = 30            # cap on the discovered_policies list
 MAX_SITEMAP_CANDIDATES = 500   # cap sitemap <loc> URLs scanned for policy links
+MAX_INDEX_FETCHES = 3          # cap policy-index pages we follow for their links
 
 # Sentinel so a caller can pass render=None to force rendering OFF, distinct from
 # "not specified" (→ resolve from settings). Tests inject their own fake here.
@@ -190,6 +192,7 @@ def crawl_site(
 
     return {
         "status": crawl_status,
+        "crawler_version": crawler_version(),   # v1.6 stale-worker safeguard
         "pages_crawled": len(pages),
         "pages_limit": max_pages,
         "render_engine_used": render_engine_used,
@@ -222,6 +225,7 @@ def _fetch_page(url, fetch, rate_limiter, limitations) -> dict | None:
         "status": res.status_code,
         "content_bytes": len(res.content),
         "title": parse.page_title(html),
+        "redirect_chain": getattr(res, "redirect_chain", []),
     }
 
 
@@ -284,7 +288,53 @@ def _gather_candidates(pages, origin, all_text, base, disallowed, fetch,
                                 "text": "", "region": "probe"})
     # robots.txt bounds broader discovery too — never fetch a disallowed path.
     raw = [c for c in raw if not _disallowed(c["url"], disallowed)]
-    return _dedup_candidates(raw)
+    candidates = _dedup_candidates(raw)
+    # Follow any policy INDEX pages (structural detection) to pull the canonical
+    # documents they list — the ONLY place some sites link them (KLYYR terms).
+    extra = _follow_policy_indexes(candidates, base, disallowed, fetch, rate_limiter,
+                                   limitations)
+    if extra:
+        candidates = _dedup_candidates([*candidates, *extra])
+    return candidates
+
+
+def _follow_policy_indexes(candidates, base, disallowed, fetch, rate_limiter, limitations):
+    """A policy INDEX (a page that is a structured list of legal/policy documents,
+    e.g. /pages/policies) may be the only place the canonical documents are linked.
+    Identify index-suspect candidates by anchor/path, fetch them (guarded, robots-
+    checked, bounded), CONFIRM structurally with is_policy_index, and add their
+    links as `policy_index`-sourced candidates. Never a hardcoded URL; the index
+    itself is never classified as a policy."""
+    suspects = []
+    for c in candidates:
+        anchor = parse._tokenize(c.get("text", ""))
+        path = (urlsplit(c["url"]).path or "").rstrip("/").lower()
+        if (any(h in anchor for h in ("all policies", "our policies", "policy index",
+                                      "legal center", "help center", "legal information"))
+                or path.endswith(("/policies", "/legal", "/help", "/legal-center",
+                                  "/policy-center", "/legal-information"))):
+            suspects.append(c)
+    extra = []
+    for c in suspects[:MAX_INDEX_FETCHES]:
+        if _disallowed(c["url"], disallowed):
+            continue
+        try:
+            res = fetch(c["url"], rate_limiter=rate_limiter)
+        except (SSRFBlockedError, FetchError):
+            continue
+        if res.status_code != 200:
+            continue
+        idx_links = parse.extract_links_with_region(
+            res.content.decode("utf-8", "replace"), res.final_url)
+        if not parse.is_policy_index(idx_links):
+            continue
+        limitations.append(f"policy_index_followed: {res.final_url.split('://')[-1][:70]}")
+        for ln in idx_links:
+            host = urlsplit(ln["url"]).hostname or ""
+            if (is_subdomain_of(registrable_domain(host), base)
+                    and not _disallowed(ln["url"], disallowed)):
+                extra.append({"url": ln["url"], "text": ln["text"], "region": "policy_index"})
+    return extra
 
 
 def _fetch_sitemap_candidates(origin, base, fetch, rate_limiter, limitations):
@@ -328,66 +378,122 @@ def _dedup_candidates(raw):
 
 def _cand_priority(c):
     score = 2 if c.get("text") else 0
-    if c.get("region") in ("nav", "footer"):
+    # nav/footer and a confirmed policy-index are stronger provenance than a stray
+    # body link; a speculative well-known probe is the weakest.
+    if c.get("region") in ("nav", "footer", "policy_index"):
         score += 1
     if c.get("region") == "probe":
         score -= 1
     return score
 
 
+# Specific document types that "own" a topic — a page primarily of one of these
+# is NOT eligible for a DIFFERENT required category (topic dominance, v1.6).
 def _resolve_policy_type(ptype, candidates, by_url, fetch, rate_limiter, render,
                          render_budget, fetched_fps) -> dict:
-    """Rank every candidate for `ptype`, then fetch/classify the top few IN RANKED
-    ORDER and accept the first whose CONTENT verifies. If none verify, return the
-    best-ranked attempt (carrying its URL + confidence) — never a blank not_found
-    when a real candidate was tried. Content alone decides `verified`; ranking and
-    confidence never flip an unverified page to verified."""
+    """Rank candidates, fetch the top few IN ORDER, and accept the first that both
+    CONTENT-verifies AND is (topic-dominance) primarily this policy type. Content
+    still solely decides `verified`; the document-type gate only PREVENTS a page
+    that is primarily a different policy from being selected. Records a per-
+    candidate debug trace (source, redirect, scores, doc-type, evidence, reason)."""
     ranked = sorted(
         ((parse.rank_policy_candidate(c["url"], c["text"], c["region"], ptype), c)
          for c in candidates),
         key=lambda rc: rc[0], reverse=True)
     ranked = [(r, c) for r, c in ranked if r > 0][:MAX_CANDIDATES_PER_TYPE]
+    trace: list = []
     if not ranked:
-        return _policy_result("not_found", None, None, None, confidence=0.0)
+        return _policy_result("not_found", None, None, None, confidence=0.0, candidates=trace)
 
     best = None
     for rank, c in ranked:
         probed = c.get("region") == "probe"
+        rec = {"url": c["url"], "source": c.get("region", "body"),
+               "anchor": c.get("text", ""), "rank": round(rank, 3)}
         page, fail = _fetch_policy_page(c["url"], ptype, by_url, fetch, rate_limiter,
                                         render, render_budget, fetched_fps,
                                         render_on_weak=(rank >= 1.0))
         if fail is not None:
+            rec.update(http_status=None, document_type=None, rejection_reason=fail)
+            trace.append(rec)
             ctx = parse.context_confidence(c["url"], c["text"], "", ptype)
             best = _better(best, _policy_result(
                 "link_found_unverified", c["url"], c["text"], None,
                 confidence=parse.blend_confidence(ctx, 0.0),
-                unverified_reason=fail, probed=probed))
+                unverified_reason=fail, probed=probed, source=rec["source"]))
             continue
 
-        title = parse.page_title(page["html"])
-        ctx = parse.context_confidence(c["url"], c["text"], title, ptype)
-        if page["status"] >= 400 and parse.looks_near_empty(page["html"]):
-            best = _better(best, _policy_result(
-                "link_dead", c["url"], c["text"], _fetch_meta(page, ptype),
-                confidence=parse.blend_confidence(ctx, 0.0), probed=probed))
-            continue
-
-        matched, score = parse.classify_policy_content(page["text"], ptype)
+        title = page.get("title") or parse.page_title(page["html"])
+        main, _zoned = parse.extract_main_text(page["html"])
+        headings = parse.extract_headings(page["html"])
+        dtype, _dconf, devidence, dscores = parse.classify_document_type(
+            page["url"], c["text"], title, main)
+        matched, score = parse.classify_policy_content(page["text"], ptype)  # verify: full text
         fetch_meta = _fetch_meta(page, ptype, matched, score)
-        conf = parse.blend_confidence(ctx, score)
+        ctx = parse.context_confidence(c["url"], c["text"], title, ptype)
+        rec.update(final_url=page["url"], http_status=page["status"],
+                   redirect_chain=page.get("redirect_chain", []), title=title,
+                   headings=headings, document_type=dtype,
+                   policy_scores={t: dscores.get(t, 0.0) for t in parse.POLICY_TYPES},
+                   evidence=devidence)
+
+        if page["status"] >= 400 and parse.looks_near_empty(page["html"]):
+            rec["rejection_reason"] = "link_dead"
+            trace.append(rec)
+            best = _better(best, _policy_result(
+                "link_dead", c["url"], c["text"], fetch_meta,
+                confidence=parse.blend_confidence(ctx, 0.0), probed=probed,
+                document_type=dtype, source=rec["source"]))
+            continue
+
+        # HARD gate (the ONE hard rule): an opt-out / "Your Privacy Choices" page
+        # is never the primary Privacy Policy, no matter how it content-scores.
+        if ptype == "privacy" and dtype == "privacy_choices":
+            rec["rejection_reason"] = "privacy_choices_not_primary_privacy"
+            trace.append(rec)
+            continue
+
         if parse.is_verified_policy(page["text"], matched, score):
-            # CONTENT verified — the only path to `verified`.
-            return _policy_result("verified", c["url"], c["text"], fetch_meta,
-                                  confidence=conf, excerpt=page["text"][:EXCERPT_LEN],
-                                  probed=probed)
-        # Fetched fine but content didn't confirm. Strong context still lifts
-        # confidence so the officer sees "likely this, unconfirmed — check it".
+            if dtype == parse.REQUIRED_TO_DOCTYPE[ptype]:
+                # content-verified AND primarily this policy → the strong pick.
+                conf = round(min(1.0, parse.blend_confidence(ctx, score) + 0.05), 3)
+                rec.update(selected=True, confidence=conf, rejection_reason=None)
+                trace.append(rec)
+                return _policy_result("verified", c["url"], c["text"], fetch_meta,
+                                      confidence=conf, excerpt=page["text"][:EXCERPT_LEN],
+                                      probed=probed, document_type=dtype, source=rec["source"],
+                                      evidence=devidence, candidates=trace)
+            # Content-verified but the page's DOMINANT topic is another policy.
+            # SOFT topic-dominance: a confidence penalty + kept only as a fallback,
+            # so a truly-matching page always wins — but on chrome-dominated sites
+            # (Jumia) where every page mis-types, a content-verified page is still
+            # accepted rather than lost. Never a hard reject here.
+            conf = round(parse.blend_confidence(ctx, score) * 0.8, 3)
+            rec.update(confidence=conf, rejection_reason=f"topic_mismatch:{dtype}")
+            trace.append(rec)
+            best = _better(best, _policy_result(
+                "verified", c["url"], c["text"], fetch_meta, confidence=conf,
+                excerpt=page["text"][:EXCERPT_LEN], probed=probed,
+                document_type=dtype, source=rec["source"], evidence=devidence))
+            continue
+        rec["rejection_reason"] = "content_did_not_verify"
+        trace.append(rec)
         best = _better(best, _policy_result(
             "link_irrelevant_content", c["url"], c["text"], fetch_meta,
-            confidence=conf, probed=probed))
+            confidence=parse.blend_confidence(ctx, score), probed=probed,
+            document_type=dtype, source=rec["source"], evidence=devidence))
 
-    return best if best is not None else _policy_result("not_found", None, None,
-                                                        None, confidence=0.0)
+    final = best if best is not None else _policy_result("not_found", None, None,
+                                                         None, confidence=0.0)
+    # A fallback winner (topic-mismatch / weak) is recorded as "rejected" in the
+    # loop above; flag the one that actually won so the trace isn't self-contradictory.
+    if final.get("link_url"):
+        for r in trace:
+            if r.get("url") == final["link_url"] and not r.get("selected"):
+                r["selected"] = True
+                break
+    final["candidates"] = trace
+    return final
 
 
 def _fetch_policy_page(url, ptype, by_url, fetch, rate_limiter, render,
@@ -408,7 +514,8 @@ def _fetch_policy_page(url, ptype, by_url, fetch, rate_limiter, render,
         html = res.content.decode("utf-8", errors="replace")
         page = {"url": res.final_url, "html": html, "text": parse.visible_text(html),
                 "status": res.status_code, "content_bytes": len(res.content),
-                "title": parse.page_title(html)}
+                "title": parse.page_title(html),
+                "redirect_chain": getattr(res, "redirect_chain", [])}
     fetched_fps.append((page["url"], parse.content_fingerprint(page["text"])))
 
     if render is not None and render_budget[0] > 0 and not page.get("rendered"):
@@ -431,38 +538,51 @@ def _better(best, candidate):
 
 
 def _build_discovered(candidates, by_url, policies) -> list:
-    """Every policy/legal page BEYOND the five required types — informational,
-    never risk-scored. Best-guess label + confidence from anchor/URL/title; no
-    extra fetches (title reuses a crawled page's <title> when available)."""
+    """Every policy/legal document BEYOND the five selected required policies —
+    informational, never risk-scored. Typed by the SAME document-type classifier
+    (privacy_choices, sms_terms, subscription_terms, accessibility, legal_notice,
+    other_legal, …), separate from the required compliance categories. Reuses a
+    crawled page's content for typing; no extra fetches."""
     used = {p.get("link_url") for p in policies.values() if p.get("link_url")}
     out, seen = [], set()
     for c in candidates:
-        # Speculative well-known-path guesses are not "pages the site links to" —
-        # never surface them as discovered.
-        if c.get("region") == "probe":
+        if c.get("region") == "probe":       # speculative guesses aren't linked documents
             continue
-        if c["url"] in used:
+        if c["url"] in used:                 # already the selected required policy
             continue
-        # A strong match for a REQUIRED type is a (lower-ranked) required
-        # candidate, not an "other" — don't duplicate it into discovered.
-        if any(parse.rank_policy_candidate(c["url"], c["text"], c["region"], pt) >= 1.0
-               for pt in parse.POLICY_TYPES):
+        if not _looks_policyish(c["url"], c.get("text", "")):  # skip products/blogs/home
             continue
         crawled = by_url.get(c["url"]) or {}
-        label, conf = parse.best_guess_discovered(c["url"], c["text"],
-                                                  crawled.get("title", ""))
-        if label is None:
+        main = ""
+        if crawled.get("html"):
+            main, _ = parse.extract_main_text(crawled["html"])
+        dtype, conf, evidence, _ = parse.classify_document_type(
+            c["url"], c["text"], crawled.get("title", ""), main)
+        if dtype is None:
             continue
         key = parse.dedup_key(c["url"])
         if key in seen:
             continue
         seen.add(key)
-        out.append({"type": label, "url": c["url"],
+        out.append({"type": dtype, "url": c["url"],
                     "title": crawled.get("title") or c["text"] or None,
-                    "confidence": conf})
+                    "confidence": round(conf, 3), "evidence": evidence})
         if len(out) >= MAX_DISCOVERED:
             break
     return out
+
+
+def _looks_policyish(url, anchor) -> bool:
+    """A candidate is a policy/legal DOCUMENT only if its anchor or URL names one —
+    keeps homepages/products/blogs (which merely mention 'shipping'/'returns' in
+    body copy) out of discovered_policies."""
+    hay = parse._tokenize(anchor) + " " + parse.candidate_signal_text(url, "")
+    if any(any(p in hay for p in spec["phrases"]) for spec in parse.DISCOVERED_TYPES.values()):
+        return True
+    return any(parse._token_present(hay, t) for t in
+               ("privacy", "terms", "refund", "returns", "shipping", "delivery",
+                "cookie", "policy", "legal", "notice", "subscription", "sms",
+                "accessibility", "disclaimer", "compliance"))
 
 
 def _has_near_duplicate_pages(fetched_fps) -> bool:
@@ -484,16 +604,22 @@ def _fetch_meta(page, ptype, matched=None, score=None):
 
 
 def _policy_result(status, link_url, link_text, fetch_meta, excerpt=None,
-                   unverified_reason=None, probed=False, confidence=0.0) -> dict:
+                   unverified_reason=None, probed=False, confidence=0.0,
+                   document_type=None, source=None, evidence=None,
+                   candidates=None) -> dict:
     return {
         "status": status,
         "confidence": round(confidence, 3),   # v1.5 blended multi-signal score
+        "document_type": document_type,        # v1.6 topic-dominance document type
         "link_url": link_url,                  # v1.5: the URL actually checked
         "link_text": link_text,
+        "source": source,                      # v1.6 discovery source of the winner
         "fetch": fetch_meta,
         "unverified_reason": unverified_reason,
         "excerpt": excerpt,
+        "evidence": evidence or [],            # v1.6 why this classification
         "probed": probed,
+        "candidates": candidates or [],        # v1.6 per-candidate debug trace
     }
 
 

@@ -352,4 +352,24 @@ def healthz(request):
             checks["celery"] = "error"
 
     healthy = all(v in ("ok", "eager") for v in checks.values())
+
+    # Crawler code-version identity (v1.6 stale-worker safeguard). Informational —
+    # a version mismatch does NOT flip liveness (that would flap deploys), but it
+    # is surfaced so an operator can spot a worker running a stale build.
+    from ._version import crawler_version
+
+    checks["crawler_version"] = crawler_version()
+    if not settings.CELERY_TASK_ALWAYS_EAGER:
+        try:
+            from .tasks import report_crawler_version
+
+            worker_ver = report_crawler_version.apply_async(expires=5).get(
+                timeout=3, propagate=True)
+            checks["worker_crawler_version"] = worker_ver
+            checks["crawler_version_match"] = (
+                "ok" if worker_ver == checks["crawler_version"] else "mismatch")
+        except Exception:
+            checks["worker_crawler_version"] = "unknown"
+            checks["crawler_version_match"] = "unknown"
+
     return JsonResponse(checks, status=200 if healthy else 503)

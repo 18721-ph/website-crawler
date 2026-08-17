@@ -1,7 +1,24 @@
 # Phase 0 — Investigation Data Model & Report Schema
 
-**Status:** Agreed (revised per review) · **Version:** 1.5 · **Date:** 2026-08-17
+**Status:** Agreed (revised per review) · **Version:** 1.6 · **Date:** 2026-08-17
 
+> v1.6 (2026-08-17, Phase 5 policy-detection redesign — the KLYYR benchmark): all
+> additive; the risk engine still reads only `status`. (1) `crawl.policies.*.document_type`
+> — a page's PRIMARY document type (from MAIN content with footer/nav stripped, plus
+> context), from an EXTENSIBLE registry SEPARATE from the required compliance category
+> (§5.2.2). It disambiguates "Your Privacy Choices" (`privacy_choices`) from the primary
+> Privacy Policy. Topic dominance is otherwise SOFT: a content-verified page whose
+> dominant topic is a DIFFERENT specific policy is penalised and kept only as a fallback
+> — never hard-dropped — so chrome-diluted sites don't lose real pages. (2)
+> `crawl.policies.*.source` (where the winning candidate came from: `footer`/`nav`/`body`/
+> `policy_index`/`probe`) and `*.evidence` (positive/negative signals behind the type). (3)
+> `crawl.policies.*.candidates` — a per-candidate DEBUG TRACE (§5.2.3): source, fetched
+> status, redirect chain, final URL, doc-type, scores, evidence, and a rejection reason,
+> so "why did it say Terms?" is answerable without reading source. (4) A policy/legal
+> INDEX page is recognised STRUCTURALLY and followed; its linked documents become
+> candidates with `source=policy_index` (§5.2.1). (5) `crawl.crawler_version` — the
+> crawler code build, mirrored on `/healthz`, an OPERATIONAL stale-worker safeguard
+> (never risk-scored). `discovered_policies[].type` is now a registry document-type.
 > v1.5 (2026-08-17, Phase 5 policy-detection redesign): all additive. (1)
 > `crawl.policies.*.confidence` (0–1) — a blended MULTI-SIGNAL score (anchor text
 > + URL/query + page title + body content) that SUPPLEMENTS `status`, never
@@ -194,6 +211,8 @@ sorted by that priority.
   "pages_limit": 25,
   "render_engine_used": "static | playwright | mixed",
   "bot_challenge_detected": false,     // true ⇒ status=blocked, report says "could not verify"
+  "crawler_version": "1.6.0+ab12cd3",  // v1.6: crawler code build (also on /healthz) —
+                                       // OPERATIONAL stale-worker safeguard, never risk-scored
   "policies": { },                     // §5.2 — the five REQUIRED, risk-scored types
   "discovered_policies": [ ],          // §5.2.1 — informational; risk engine MUST NOT read
   "pricing": { },                      // §5.3
@@ -223,6 +242,16 @@ For each of `privacy`, `terms`, `refund_return`, `shipping`, `cookie`:
                                       // so the officer can always click through. null ONLY on
                                       // genuine not_found (no candidate existed).
   "link_text": "string|null",         // the anchor text of the chosen candidate
+  "document_type": "string|null",     // v1.6: the page's PRIMARY document type (§5.2.2),
+                                      // e.g. "privacy_policy" | "privacy_choices" | "terms" |
+                                      // "refund_return" | "shipping_delivery" | "cookie" |
+                                      // "other_legal" | null. SEPARATE from the required
+                                      // category; on a chrome-diluted fallback it honestly
+                                      // reports the mis-typed dominant topic (see candidates)
+  "source": "string|null",            // v1.6: provenance of the chosen candidate —
+                                      // footer | nav | body | policy_index | probe
+  "evidence": ["string"],             // v1.6: positive/negative signals behind document_type
+  "candidates": [ ],                  // v1.6: per-candidate debug trace (§5.2.3)
   "probed": false,                    // v1.5 (documenting existing): true ⇒ found via the
                                       // well-known-path probe, not a crawled link
   "fetch": {                          // null when no link found OR link unfetchable
@@ -248,23 +277,73 @@ strength — an anchor whose text plainly names the policy ("Returns and Refunds
 Policy") outranks a bare path/query substring; a policy token appearing ONLY in a
 query param of an unrelated flow (`?return=%2F` on a login URL) is NOT a match
 (matching is token/phrase-aware, not raw substring). The top-ranked candidates
-(bounded, ≤5) are fetched and content-classified IN ORDER; the first whose CONTENT
-verifies wins. If none verify, the best-ranked attempted candidate's URL and its
-status/confidence are still reported (never a blank `not_found` when a real
-candidate was tried). This replaces the old first-substring-match-wins selection.
+(bounded, ≤5) are fetched and content-classified IN ORDER; the first that CONTENT-
+verifies **and** is (topic-dominance) primarily this policy type wins. A content-
+verified page whose dominant topic is a DIFFERENT specific policy is penalised and
+kept only as a fallback (never hard-dropped, except the one hard rule that
+`privacy_choices` is never the primary Privacy Policy). If none verify, the best-
+ranked attempted candidate's URL and its status/confidence are still reported (never
+a blank `not_found` when a real candidate was tried). This replaces the old first-
+substring-match-wins selection.
+
+**Policy-index discovery (v1.6, binding):** a policy/legal INDEX page (e.g. an "All
+Policies"/legal-centre page listing several distinct policy links) is recognised
+STRUCTURALLY — by exposing a structured set of policy-named internal links, NOT by
+any hardcoded URL — then fetched and its linked documents added as candidates with
+`source=policy_index` and classified INDIVIDUALLY. The index itself is never
+classified as every policy. This is bounded (≤3 index pages) and still robots- and
+SSRF-guarded like any other fetch. It is how a policy linked ONLY from such an index
+(KLYYR's Terms) is found at all.
 
 ### 5.2.1 `discovered_policies` (v1.5 — informational, NOT risk-scored)
 
-Every policy/legal-looking page found beyond the five required types — AML,
-acceptable-use, accessibility, dispute-resolution, store-credit terms, etc. The
-risk engine MUST NOT read this list; it is context for the officer.
+Every policy/legal-looking page found beyond the five required types — privacy
+choices/opt-out, subscription terms, SMS terms, accessibility, legal notice, AML,
+dispute-resolution, store-credit terms, etc. The risk engine MUST NOT read this
+list; it is context for the officer.
 
 ```jsonc
 [
-  { "type": "string",        // best-guess label, e.g. "dispute_resolution", "store_credit"
+  { "type": "string",        // v1.6: a document-type from the registry (§5.2.2),
+                             //   e.g. "privacy_choices", "subscription_terms", "other_legal"
     "url": "string",         // resolved URL actually checked (through the SSRF guard)
     "title": "string|null",  // page <title> / main heading
     "confidence": 0.0 }      // 0–1 blended multi-signal score for the best-guess label
+]
+```
+
+### 5.2.2 Document-type taxonomy (v1.6) — `DISCOVERED_DOCUMENT_TYPE` ≠ `REQUIRED_POLICY_CATEGORY`
+
+A page's **document type** is what the document IS; the **required category** is one
+of the five compliance slots the risk engine scores. They are deliberately separate:
+a page can be a real legal document (`privacy_choices`) that is NOT the required
+Privacy Policy. The type registry (`DISCOVERED_TYPES` in `parse.py`) is EXTENSIBLE,
+not a rigid enum. Minimum members: `privacy_policy`, `privacy_choices`, `terms`,
+`refund_return`, `shipping_delivery`, `cookie`, `other_legal`; also recognised:
+`subscription_terms`, `sms_terms`, `accessibility`, `legal_notice`. Type is decided
+by MAIN content (footer/nav stripped so chrome can't dominate) plus title/anchor
+context and competing-topic (negative) evidence — never by URL/title/anchor alone.
+
+### 5.2.3 Per-candidate debug trace — `policies.*.candidates` (v1.6)
+
+Each attempted candidate for a required type is recorded, so an officer can answer
+"why did it pick / reject this?" without reading source. The winning candidate is
+flagged `selected: true` (exactly one when a link resolved).
+
+```jsonc
+[
+  { "url": "string", "source": "footer|nav|body|policy_index|probe",
+    "anchor": "string", "rank": 0.0,
+    "final_url": "string|null", "http_status": 200,
+    "redirect_chain": [ { "url": "…", "http_status": 302, "ssrf_verdict": "allowed" } ],
+    "title": "string|null", "headings": ["string"],
+    "document_type": "string|null",
+    "policy_scores": { "privacy": 0.0, "terms": 0.0, "refund_return": 0.0,
+                       "shipping": 0.0, "cookie": 0.0 },
+    "evidence": ["string"],
+    "selected": true,                 // present on the winner
+    "rejection_reason": "string|null" // e.g. "privacy_choices_not_primary_privacy",
+  }                                   //       "topic_mismatch:cookie", "content_did_not_verify"
 ]
 ```
 

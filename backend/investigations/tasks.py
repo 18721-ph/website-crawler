@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 from celery import shared_task
 from django.utils import timezone
 
+from ._version import crawler_version
 from .crawl.service import crawl_site
 from .models import AuditLog, Investigation, ScoringRuleset
 from .net.fetch import FetchError, fetch_robots, redis_rate_limit, safe_fetch
@@ -84,6 +85,15 @@ def _crawl_link_hosts(crawl_result) -> list[str]:
         if sample.get("page_url"):
             hosts.add(urlsplit(sample["page_url"]).hostname or "")
     return sorted(h for h in hosts if h)
+
+
+@shared_task
+def report_crawler_version() -> str:
+    """Return the crawler code-version of the WORKER that runs this — /healthz calls
+    it to confirm the worker and the API share a build. A prefork worker that loaded
+    pre-redesign code at startup (the KLYYR stale-worker incident) is otherwise
+    invisible. Deliberately trivial and side-effect free."""
+    return crawler_version()
 
 
 @shared_task(bind=True)

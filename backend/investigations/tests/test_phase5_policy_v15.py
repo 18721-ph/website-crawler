@@ -199,8 +199,9 @@ def test_every_result_carries_the_checked_url_and_discovered_is_populated():
         if p["status"] != "not_found":
             assert p["link_url"], f"{ptype} has status {p['status']} but no link_url"
     # discovered_policies: the dispute-resolution page (beyond the 5) is captured
+    # (typed other_legal in the v1.6 compliance-relevant taxonomy)
     disc = result["discovered_policies"]
-    assert any(d["type"] == "dispute_resolution" for d in disc)
+    assert any("dispute" in (d["url"] or "") for d in disc)
     for d in disc:
         assert d["url"] and "confidence" in d and "type" in d
     # speculative well-known probe paths must NOT leak into discovered
@@ -238,9 +239,12 @@ def test_discovered_excludes_the_five_required_and_carries_urls():
             page("https://acme.example/privacy-policy/", REAL_PRIVACY),
     }
     result = _crawl(mapping)
-    types = {d["type"] for d in result["discovered_policies"]}
+    disc = result["discovered_policies"]
+    types = {d["type"] for d in disc}
     assert "accessibility" in types
-    assert "aml_kyc" in types
-    # privacy is a REQUIRED type → must NOT also appear in discovered
-    urls = " ".join(d["url"] for d in result["discovered_policies"])
+    # the AML page is captured too (generic other_legal — aml is not a first-class
+    # v1.6 document type, by scope)
+    assert any("anti-money" in (d["url"] or "") for d in disc)
+    # privacy is a REQUIRED type → the SELECTED privacy URL must NOT also appear
+    urls = " ".join(d["url"] for d in disc)
     assert "privacy-policy" not in urls

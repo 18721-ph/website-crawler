@@ -90,7 +90,11 @@ def test_get_unknown_id_is_404(client: Client):
 def test_healthz_reports_component_status(client: Client):
     resp = client.get("/healthz")
     data = resp.json()
-    assert set(data.keys()) == {"db", "redis", "celery"}
+    # core liveness keys are always present; additive fields (e.g. crawler_version)
+    # are allowed by api-contract §4 and must not break the shape contract.
+    assert {"db", "redis", "celery"} <= set(data.keys())
     assert data["db"] == "ok"
+    # v1.6 stale-worker safeguard: the API's crawler code-version is surfaced here
+    assert data["crawler_version"].startswith("1.6")
     # Redis may or may not be running locally; the endpoint must degrade, not crash.
     assert resp.status_code in (200, 503)

@@ -169,6 +169,9 @@ Paginated history list (summary rows: id, domain, status, score, band, created_a
 ### 2.5 Health & meta
 
 - `GET /healthz` — liveness: `{ "db": "ok", "redis": "ok", "celery": "ok" }`, 200/503.
+  Additive (v1.6, informational — never affect the 200/503 verdict): `crawler_version`
+  (API build), and when Celery is not eager, `worker_crawler_version` +
+  `crawler_version_match` (`ok` | `mismatch` | `unknown`) to catch a stale worker.
 - `GET /api/v1/ruleset/` — active risk ruleset version + rules (read-only for officers).
 
 ---
