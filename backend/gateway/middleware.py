@@ -19,9 +19,11 @@ UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 class OriginCheckMiddleware:
     def __init__(self, get_response):
         self.get_response = get_response
-        self.allowed = {
-            _origin(settings.PORTAL_ORIGIN),
-            _origin(settings.CRAWLER_ORIGIN),
+        # The portal plus EVERY configured crawler own-origin (nginx front door
+        # and/or a direct/dev origin) — H1 may add an entry origin without
+        # dropping a still-valid one.
+        self.allowed = {_origin(settings.PORTAL_ORIGIN)} | {
+            _origin(o) for o in settings.CRAWLER_ORIGINS
         }
 
     def __call__(self, request):

@@ -4,7 +4,8 @@ import { api } from "../api/client";
 import type { InvestigationSummary } from "../api/types";
 import { PageHeader } from "../components/Layout";
 import { Card } from "../components/ui/Card";
-import { BandBadge, Badge } from "../components/ui/StatusBadge";
+import { BandBadge, TermBadge } from "../components/ui/StatusBadge";
+import { investigationStatus } from "../lib/labels";
 
 const FILTERS = [
   { key: "all", label: "All" },
@@ -37,7 +38,7 @@ export function InvestigationsList() {
 
   return (
     <div>
-      <PageHeader title="Investigations" subtitle="All due-diligence checks, most recent first." />
+      <PageHeader title="Investigations" subtitle="Every merchant website check, most recent first." />
       <Card>
         <div className="mb-4 flex flex-wrap gap-2">
           {FILTERS.map((f) => (
@@ -52,9 +53,9 @@ export function InvestigationsList() {
           <table className="w-full text-sm">
             <thead>
               <tr className="text-left text-xs uppercase tracking-wide text-muted">
-                <th className="py-2.5 pr-4 font-semibold">Domain</th>
-                <th className="py-2.5 pr-4 font-semibold">Score</th>
-                <th className="py-2.5 pr-4 font-semibold">Band</th>
+                <th className="py-2.5 pr-4 font-semibold">Website</th>
+                <th className="py-2.5 pr-4 font-semibold" title="Automated risk score out of 100.">Score</th>
+                <th className="py-2.5 pr-4 font-semibold">Risk level</th>
                 <th className="py-2.5 pr-4 font-semibold">Status</th>
                 <th className="py-2.5 pr-4 font-semibold">Officer</th>
                 <th className="py-2.5 font-semibold">Date</th>
@@ -75,7 +76,7 @@ export function InvestigationsList() {
                   <td className="py-3 pr-4 tabular-nums text-ink">{r.score ?? "—"}</td>
                   <td className="py-3 pr-4">{r.band ? <BandBadge band={r.band} /> : "—"}</td>
                   <td className="py-3 pr-4">
-                    <Badge tone={r.status === "done" ? "ok" : r.status === "failed" ? "bad" : "warn"}>{r.status}</Badge>
+                    <TermBadge d={investigationStatus(r.status)} />
                   </td>
                   <td className="py-3 pr-4 text-muted">{r.officer_id}</td>
                   <td className="py-3 text-muted">{(r.created_at || "").slice(0, 10)}</td>

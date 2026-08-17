@@ -1,5 +1,5 @@
 """
-Django settings for the Merchant Website Due Diligence Engine (crawler service).
+Django settings for the Merchant Website Crawler — the KYC merchant-vetting service.
 
 Phase 1 skeleton: env-driven config, PostgreSQL + Redis + Celery.
 Falls back to SQLite when POSTGRES_HOST is unset so tests/CI can run
@@ -111,6 +111,11 @@ STATIC_URL = "static/"
 # only after `npm run build`. gateway.views.spa_index serves its index.html.
 FRONTEND_DIST = Path(os.environ.get("FRONTEND_DIST_DIR", BASE_DIR.parent / "frontend" / "dist"))
 STATICFILES_DIRS = [FRONTEND_DIST] if FRONTEND_DIST.exists() else []
+# H1 — production serving shape. `collectstatic` gathers the SPA bundle (from
+# STATICFILES_DIRS) PLUS Django admin/DRF assets into STATIC_ROOT, which nginx
+# serves directly (see nginx/nginx.conf). runserver auto-serves /static/ in dev;
+# gunicorn does NOT, so this is what makes /static/ work in the deployed shape.
+STATIC_ROOT = os.environ.get("STATIC_ROOT_DIR", str(BASE_DIR / "staticfiles"))
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
@@ -157,6 +162,14 @@ else:
 # origin(s) for its own forms/session.
 PORTAL_ORIGIN = os.environ.get("PORTAL_ORIGIN", "https://portal.internalportal.com")
 CRAWLER_ORIGIN = os.environ.get("CRAWLER_ORIGIN", "http://localhost:8000")
+# The crawler's accepted own-origins (Origin lockdown + CSRF trust). Multi-valued
+# so a deployment can front the app with nginx (a new entry origin) WITHOUT
+# dropping a still-valid direct/dev origin during the transition — the exact kind
+# of silent origin/routing breakage H1 must avoid. Comma-separated; defaults to
+# the single CRAWLER_ORIGIN, so existing single-origin behaviour is unchanged.
+CRAWLER_ORIGINS = [o.strip() for o in
+                   os.environ.get("CRAWLER_ORIGINS", CRAWLER_ORIGIN).split(",")
+                   if o.strip()]
 # Dev-only display value: the Vite dev-server origin the browser actually uses
 # (the proxy makes the session cookie apply there). Used ONLY by the
 # create_handoff_token command to print a directly-clickable URL under DEBUG.
@@ -168,9 +181,9 @@ VITE_DEV_ORIGIN = os.environ.get("VITE_DEV_ORIGIN", "http://localhost:5173")
 CORS_ALLOWED_ORIGINS = [PORTAL_ORIGIN]
 CORS_ALLOW_CREDENTIALS = True
 
-# CSRF trust: the crawler's OWN origin only (its own forms). The portal's origin
-# is NOT added — the JWT handoff covers the redirect and needs no CSRF trust.
-CSRF_TRUSTED_ORIGINS = [CRAWLER_ORIGIN]
+# CSRF trust: the crawler's OWN origin(s) only (its own forms). The portal's
+# origin is NOT added — the JWT handoff covers the redirect and needs no CSRF trust.
+CSRF_TRUSTED_ORIGINS = CRAWLER_ORIGINS
 
 # Session cookie hardening (api-contract §1.4).
 SESSION_COOKIE_HTTPONLY = True

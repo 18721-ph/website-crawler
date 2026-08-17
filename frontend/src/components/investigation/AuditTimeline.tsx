@@ -6,14 +6,14 @@ import { Card } from "../ui/Card";
 // who did it, when. If the field is somehow absent (an older/partial record),
 // we fall back to a lifecycle derived from the record's timestamps.
 const ACTION_LABELS: Record<string, string> = {
-  created: "Investigation created",
-  started: "Pipeline started",
-  completed: "Investigation completed",
+  created: "Investigation started",
+  started: "Checks began",
+  completed: "Checks completed",
   failed: "Investigation failed",
   report_viewed: "Report viewed",
   decision_recorded: "Officer decision recorded",
-  score_pushed_to_portal: "Score pushed to portal",
-  ssrf_guard_tripped: "SSRF guard tripped",
+  score_pushed_to_portal: "Score sent to portal",
+  ssrf_guard_tripped: "Blocked an unsafe address",
 };
 
 export function AuditTimeline({ inv }: { inv: Investigation }) {
@@ -21,8 +21,8 @@ export function AuditTimeline({ inv }: { inv: Investigation }) {
   if (feed.length === 0) return <DerivedTimeline inv={inv} />;
 
   return (
-    <Card title="Audit timeline"
-      sub="Append-only audit log for this investigation — who did what, and when.">
+    <Card title="Activity log"
+      sub="A permanent record of every action on this investigation — who did what, and when.">
       <ol className="relative ml-2 border-l border-line">
         {feed.map((e) => (
           <li key={e.id} className="mb-4 ml-4">
@@ -51,7 +51,7 @@ function describe(e: AuditEvent): string | null {
     case "decision_recorded":
       return `${d.decision}${d.overrides_recommendation ? " · overrode recommendation" : ""}`;
     case "ssrf_guard_tripped":
-      return (d.normalized_url as string) || "target resolved to a private address";
+      return (d.normalized_url as string) || "pointed to an internal/private address";
     default: {
       const keys = Object.keys(d);
       return keys.length
@@ -65,14 +65,14 @@ function describe(e: AuditEvent): string | null {
 // timestamps + officer_decision on the record (the pre-H3 behaviour).
 function DerivedTimeline({ inv }: { inv: Investigation }) {
   const events: Array<{ when: string | null; label: string; detail?: string }> = [
-    { when: inv.created_at, label: "Investigation created", detail: inv.input_url },
-    { when: inv.started_at, label: "Pipeline started" },
+    { when: inv.created_at, label: "Investigation started", detail: inv.input_url },
+    { when: inv.started_at, label: "Checks began" },
   ];
   if (inv.ssrf_blocked)
-    events.push({ when: inv.finished_at, label: "SSRF guard tripped", detail: "target resolved to a private address" });
+    events.push({ when: inv.finished_at, label: "Blocked an unsafe address", detail: "pointed to an internal/private address" });
   events.push({
     when: inv.finished_at,
-    label: inv.status === "done" ? "Investigation completed"
+    label: inv.status === "done" ? "Checks completed"
       : inv.status === "failed" ? "Investigation failed" : "In progress",
     detail: inv.failure_reason || undefined,
   });
@@ -84,8 +84,8 @@ function DerivedTimeline({ inv }: { inv: Investigation }) {
     });
 
   return (
-    <Card title="Audit timeline"
-      sub="Lifecycle derived from this record (no audit feed available).">
+    <Card title="Activity log"
+      sub="Activity recorded for this investigation.">
       <ol className="relative ml-2 border-l border-line">
         {events.filter((e) => e.when).map((e, i) => (
           <li key={i} className="mb-4 ml-4">

@@ -1,22 +1,23 @@
 import type { Investigation } from "../../api/types";
 import { Card, Empty } from "../ui/Card";
 import { ModuleStatusBadge, Badge } from "../ui/StatusBadge";
+import { SECTION } from "../../lib/labels";
 
 // Pricing + currency-consistency flag (multiple currencies on one storefront is
 // worth surfacing to the officer).
 export function ProductsTable({ inv }: { inv: Investigation }) {
   const pricing = inv.crawl?.pricing;
-  if (!pricing) return <Card title="Pricing"><Empty>No crawl data.</Empty></Card>;
+  if (!pricing) return <Card title={SECTION.pricing}><Empty>No website data.</Empty></Card>;
   const currencies = pricing.currencies_seen ?? [];
   const mixed = currencies.length > 1;
   return (
-    <Card title="Pricing & products"
+    <Card title={SECTION.pricing}
       sub={pricing.js_rendered_suspected
-        ? "Prices may be JS-rendered; static extraction only (Playwright not enabled)" : undefined}>
+        ? "Some prices are loaded by scripts and may not all be captured here." : undefined}>
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <ModuleStatusBadge status={pricing.status} />
         {currencies.map((c) => <Badge key={c} tone="neutral">{c}</Badge>)}
-        {mixed && <Badge tone="warn">multiple currencies</Badge>}
+        {mixed && <Badge tone="warn" title="This storefront shows prices in more than one currency.">Multiple currencies</Badge>}
       </div>
       {(pricing.samples ?? []).length === 0 ? <Empty>No prices detected.</Empty> : (
         <div className="overflow-x-auto">

@@ -1,7 +1,20 @@
 # Phase 0 — Investigation Data Model & Report Schema
 
-**Status:** Agreed (revised per review) · **Version:** 1.4 · **Date:** 2026-08-15
+**Status:** Agreed (revised per review) · **Version:** 1.5 · **Date:** 2026-08-17
 
+> v1.5 (2026-08-17, Phase 5 policy-detection redesign): all additive. (1)
+> `crawl.policies.*.confidence` (0–1) — a blended MULTI-SIGNAL score (anchor text
+> + URL/query + page title + body content) that SUPPLEMENTS `status`, never
+> replaces it: content is still the sole authority for `verified` (§5.2), while a
+> strong-context-but-thin-content page stays `link_irrelevant_content` yet carries
+> high confidence so the officer sees "strong circumstantial evidence — check it
+> yourself." `fetch.signal_score` (content-only) is unchanged. (2) New sibling
+> `crawl.discovered_policies` — policy/legal pages beyond the five required types;
+> informational, the risk engine MUST NOT read it. (3) `crawl.policies.*.link_url`
+> is now GUARANTEED to be the resolved URL actually checked for every attempted
+> status (verified AND link_dead/link_irrelevant_content/link_found_unverified),
+> so an officer can always click through — null only on genuine `not_found`. (4)
+> Documented the pre-existing `crawl.policies.*.probed` boolean.
 > v1.4 (2026-08-15, Phase 5 §5.2 finalization): documented the `verified`
 > thresholds (signal_score ≥ 0.4, text ≥ 400 chars) inline; additive
 > `crawl.policies.*.unverified_reason` (guard_blocked vs fetch_error) so a policy
@@ -181,11 +194,13 @@ sorted by that priority.
   "pages_limit": 25,
   "render_engine_used": "static | playwright | mixed",
   "bot_challenge_detected": false,     // true ⇒ status=blocked, report says "could not verify"
-  "policies": { },                     // §5.2
+  "policies": { },                     // §5.2 — the five REQUIRED, risk-scored types
+  "discovered_policies": [ ],          // §5.2.1 — informational; risk engine MUST NOT read
   "pricing": { },                      // §5.3
   "contacts": { },                     // §5.4
   "age_gate": { },                     // §5.5
-  "limitations": ["string"]            // e.g. "prices appear JS-rendered; Playwright not triggered"
+  "limitations": ["string"]            // e.g. "prices appear JS-rendered; Playwright not triggered";
+                                       // "shared_template_content_suspected" (v1.5)
 }
 ```
 
@@ -197,14 +212,26 @@ For each of `privacy`, `terms`, `refund_return`, `shipping`, `cookie`:
 {
   "status": "verified | link_dead | link_irrelevant_content |
              link_found_unverified | not_found | blocked",
-  "link_url": "string|null",          // the anchor found on the site
-  "link_text": "string|null",
+  "confidence": 0.0,                  // v1.5: 0–1 BLENDED multi-signal score (anchor text +
+                                      // URL/query + page title + body). SUPPLEMENTS status,
+                                      // never overrides it — content alone decides `verified`
+                                      // (below). A strong-context/thin-content page is
+                                      // link_irrelevant_content WITH high confidence.
+  "link_url": "string|null",          // v1.5: GUARANTEED = the resolved URL actually checked,
+                                      // for EVERY attempted status (verified and
+                                      // link_dead/link_irrelevant_content/link_found_unverified)
+                                      // so the officer can always click through. null ONLY on
+                                      // genuine not_found (no candidate existed).
+  "link_text": "string|null",         // the anchor text of the chosen candidate
+  "probed": false,                    // v1.5 (documenting existing): true ⇒ found via the
+                                      // well-known-path probe, not a crawled link
   "fetch": {                          // null when no link found OR link unfetchable
     "http_status": 200,
     "final_url": "string",            // after redirects (re-SSRF-checked per hop)
     "content_length": 18234,
     "content_signals": ["gdpr_mention", "data_collection_language", "contact_clause"],
-    "signal_score": 0.87              // 0–1 relevance of fetched content to policy type
+    "signal_score": 0.87              // 0–1 relevance of fetched CONTENT to policy type
+                                      // (content-only — this is what decides `verified`)
   },
   "unverified_reason": "guard_blocked | fetch_error | null",  // v1.4: WHY a link_found_unverified
                                       // happened — "guard_blocked" (link resolved to a
@@ -213,6 +240,32 @@ For each of `privacy`, `terms`, `refund_return`, `shipping`, `cookie`:
                                       // timeout/connection failure — bad luck). null otherwise.
   "excerpt": "string|null"            // first ~300 chars of the verified policy, for the officer
 }
+```
+
+**Candidate ranking & multi-candidate verification (v1.5, binding):** a policy
+type may have SEVERAL candidate links on a site. They are ranked by signal
+strength — an anchor whose text plainly names the policy ("Returns and Refunds
+Policy") outranks a bare path/query substring; a policy token appearing ONLY in a
+query param of an unrelated flow (`?return=%2F` on a login URL) is NOT a match
+(matching is token/phrase-aware, not raw substring). The top-ranked candidates
+(bounded, ≤5) are fetched and content-classified IN ORDER; the first whose CONTENT
+verifies wins. If none verify, the best-ranked attempted candidate's URL and its
+status/confidence are still reported (never a blank `not_found` when a real
+candidate was tried). This replaces the old first-substring-match-wins selection.
+
+### 5.2.1 `discovered_policies` (v1.5 — informational, NOT risk-scored)
+
+Every policy/legal-looking page found beyond the five required types — AML,
+acceptable-use, accessibility, dispute-resolution, store-credit terms, etc. The
+risk engine MUST NOT read this list; it is context for the officer.
+
+```jsonc
+[
+  { "type": "string",        // best-guess label, e.g. "dispute_resolution", "store_credit"
+    "url": "string",         // resolved URL actually checked (through the SSRF guard)
+    "title": "string|null",  // page <title> / main heading
+    "confidence": 0.0 }      // 0–1 blended multi-signal score for the best-guess label
+]
 ```
 
 **Verification thresholds (binding — these decide whether a policy counts as

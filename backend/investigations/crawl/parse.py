@@ -5,9 +5,12 @@ extraction layer is testable against local fixture pages (Phase 5 DoD).
 """
 
 import re
-from urllib.parse import urljoin, urlsplit
+from difflib import SequenceMatcher
+from urllib.parse import parse_qsl, unquote_plus, urljoin, urlsplit
 
 from bs4 import BeautifulSoup
+
+from ..net.guard import TRACKING_PARAMS
 
 POLICY_TYPES = ("privacy", "terms", "refund_return", "shipping", "cookie")
 
@@ -50,6 +53,248 @@ def policy_mentioned(text: str, policy_type: str) -> bool:
     low = (text or "").lower()
     specific = [h for h in POLICY_LINK_HINTS[policy_type] if " " in h]
     return any(h in low for h in specific)
+
+
+# ===========================================================================
+# v1.5 — candidate discovery, ranking & multi-signal confidence
+#
+# Replaces the old first-substring-match-wins selection (which let a login URL's
+# `?return=` param win the refund slot — see the Jumia diagnosis). Matching is
+# TOKEN/PHRASE-aware, never raw substring, and query params are handled by ROLE:
+# a policy word in a redirect/tracking param is NOT a signal; a content param
+# value (?page=create+a+return) IS.
+# ===========================================================================
+
+# Query params whose NAME marks a redirect/flow/session, never page content — a
+# policy word inside their VALUE is not a policy signal (this is exactly why
+# `?return=%2F` on a login URL must not match "refund/return").
+FLOW_QUERY_PARAMS = {
+    "return", "returnurl", "return_url", "redirect", "redirect_uri", "redirecturl",
+    "next", "ref", "referrer", "referer", "callback", "continue", "url", "dest",
+    "destination", "goto", "go", "r", "u", "session", "sid", "sessionid",
+    "token", "csrf", "state", "auth",
+}
+
+# Strong, self-labeling phrases — the site naming the policy plainly. A match in
+# ANCHOR TEXT is the strongest signal there is (§5.2: "a page the site itself
+# labels 'Returns and Refunds Policy' is strong evidence").
+POLICY_STRONG_PHRASES = {
+    "privacy": ("privacy policy", "privacy notice", "privacy statement",
+                "data protection policy", "data protection notice"),
+    "terms": ("terms of service", "terms of use", "terms and conditions",
+              "terms & conditions", "conditions of use", "user agreement"),
+    "refund_return": ("refund policy", "return policy", "returns policy",
+                      "returns and refunds", "returns & refunds", "return and refund",
+                      "refund and return", "cancellation policy", "returns and refunds policy"),
+    "shipping": ("shipping policy", "delivery policy", "shipping and delivery",
+                 "shipping information", "delivery information", "shipping & delivery"),
+    "cookie": ("cookie policy", "cookies policy", "cookie notice", "cookies notice"),
+}
+
+# Individual tokens (whole-word) — a weaker signal than a full phrase. Kept tight:
+# "legal" is deliberately NOT a terms token (too generic — it mislabeled Jumia's
+# "I accept the Legal Terms" → privacy page); the strong phrases carry terms.
+POLICY_TOKENS = {
+    "privacy": ("privacy",),
+    "terms": ("terms", "tos"),
+    "refund_return": ("refund", "refunds", "return", "returns", "cancellation"),
+    "shipping": ("shipping", "delivery", "dispatch"),
+    "cookie": ("cookie", "cookies"),
+}
+
+# Broad legal/policy vocabulary for discovered_policies (v1.5) — everything
+# BEYOND the five required types. Best-guess label from anchor/URL.
+DISCOVERED_POLICY_LABELS = {
+    "aml_kyc": ("anti-money laundering", "aml policy", "know your customer", "kyc policy"),
+    "acceptable_use": ("acceptable use", "fair use policy", "aup"),
+    "accessibility": ("accessibility",),
+    "dispute_resolution": ("dispute resolution", "complaints policy", "grievance"),
+    "store_credit": ("store credit",),
+    "disclaimer": ("disclaimer",),
+    "community_guidelines": ("community guidelines", "code of conduct"),
+    "warranty": ("warranty policy", "guarantee policy"),
+    "security": ("security policy", "responsible disclosure", "vulnerability disclosure"),
+    "modern_slavery": ("modern slavery", "anti-slavery"),
+    "intellectual_property": ("intellectual property policy", "copyright policy", "dmca"),
+    "data_protection": ("data protection", "gdpr"),
+    "anti_bribery": ("anti-bribery", "anti-corruption"),
+}
+# Generic "this looks legal/policy-ish" tokens — gate for discovered_policies.
+_LEGALISH_TOKENS = ("policy", "policies", "notice", "terms", "legal", "agreement",
+                    "guidelines", "disclaimer", "compliance", "conditions")
+
+
+def _tokenize(text: str) -> str:
+    """Lowercased, separator-normalized text for whole-word matching."""
+    return re.sub(r"[/\-_+.]+", " ", (text or "").lower())
+
+
+def _token_present(haystack: str, token: str) -> bool:
+    """Whole-word / phrase match — NOT substring. 'return' matches 'return policy'
+    but not 'returned' or the 'return' inside '?return='(handled upstream)."""
+    return re.search(r"(?<![a-z0-9])" + re.escape(token) + r"(?![a-z0-9])", haystack) is not None
+
+
+def candidate_signal_text(url: str, anchor_text: str = "") -> str:
+    """The text a policy match is scored against: anchor text + URL path tokens +
+    the VALUES of content-bearing query params. Redirect/session/tracking param
+    values are EXCLUDED, and param NAMES never contribute — so `?return=%2F` on a
+    login URL yields no 'return' signal, while `?page=create+a+return` does."""
+    parts = urlsplit(url or "")
+    path = _tokenize(parts.path)
+    q_values = []
+    for k, v in parse_qsl(parts.query, keep_blank_values=True):
+        name = k.lower()
+        if name in FLOW_QUERY_PARAMS or name in TRACKING_PARAMS:
+            continue
+        q_values.append(_tokenize(unquote_plus(v)))
+    return " ".join([_tokenize(anchor_text), path, *q_values]).strip()
+
+
+def rank_policy_candidate(url: str, anchor_text: str, region: str, policy_type: str) -> float:
+    """Signal strength that this candidate is `policy_type`, BEFORE fetching.
+    Anchor > URL; strong phrase > bare token; nav/footer gets a small bonus.
+    A candidate that matches nowhere scores 0 and is dropped."""
+    anchor = _tokenize(anchor_text)
+    sig = candidate_signal_text(url, anchor_text)
+    phrases = POLICY_STRONG_PHRASES[policy_type]
+    tokens = POLICY_TOKENS[policy_type]
+    score = 0.0
+    if any(p in anchor for p in phrases):                     # site labeled it plainly
+        score += 1.0
+    elif any(_token_present(anchor, t) for t in tokens):      # bare token in anchor
+        score += 0.5
+    if any(p in sig for p in phrases):                        # phrase in URL/query
+        score += 0.5
+    elif any(_token_present(sig, t) for t in tokens):         # token in URL/query
+        score += 0.3
+    if region in ("nav", "footer") and score > 0:
+        score += 0.2
+    return round(score, 3)
+
+
+def context_confidence(url: str, anchor_text: str, title: str, policy_type: str) -> float:
+    """0–1 confidence from CONTEXT only (anchor + URL + title) — no body content.
+    Feeds the blended confidence and is high when the site plainly labels the
+    page, even if the body later fails to verify."""
+    anchor = _tokenize(anchor_text)
+    sig = candidate_signal_text(url, anchor_text)
+    title_t = _tokenize(title)
+    phrases = POLICY_STRONG_PHRASES[policy_type]
+    tokens = POLICY_TOKENS[policy_type]
+    c = 0.0
+    if any(p in anchor for p in phrases):
+        c = max(c, 0.9)
+    elif any(_token_present(anchor, t) for t in tokens):
+        c = max(c, 0.55)
+    if any(p in title_t for p in phrases):
+        c = max(c, 0.85)
+    elif any(_token_present(title_t, t) for t in tokens):
+        c = max(c, 0.5)
+    if any(p in sig for p in phrases):
+        c = max(c, 0.7)
+    elif any(_token_present(sig, t) for t in tokens):
+        c = max(c, 0.4)
+    return round(min(c, 1.0), 3)
+
+
+def blend_confidence(context: float, content_score: float) -> float:
+    """Blend context (anchor+URL+title) with body content_score into one 0–1.
+    Content is weighted highest (it is the source of truth), but strong context
+    lifts confidence even when content is thin — so a plainly-labelled page with
+    unconfirmable body reads as high-confidence-but-unverified, never a blank."""
+    return round(min(1.0, 0.45 * content_score + 0.4 * context + 0.15 * max(context, content_score)), 3)
+
+
+def best_guess_discovered(url: str, anchor_text: str, title: str = "") -> tuple[str | None, float]:
+    """For a legal/policy page BEYOND the five required types, guess a label and a
+    0–1 confidence from anchor/URL/title. Returns (None, 0.0) if it doesn't look
+    like a policy/legal page at all."""
+    hay = " ".join([_tokenize(anchor_text), candidate_signal_text(url, anchor_text), _tokenize(title)])
+    best_label, best_c = None, 0.0
+    for label, phrases in DISCOVERED_POLICY_LABELS.items():
+        for p in phrases:
+            if _tokenize(p) in hay:          # tokenize so "anti-money laundering" matches
+                if 0.8 > best_c:
+                    best_label, best_c = label, 0.8
+    if best_label:
+        return best_label, best_c
+    # Generic legal-ish page with no specific label.
+    if any(_token_present(hay, t) for t in _LEGALISH_TOKENS):
+        return "other_legal", 0.45
+    return None, 0.0
+
+
+def extract_links_with_region(html: str, base_url: str) -> list[dict]:
+    """Like extract_links, but tags each link with its region (nav/footer/body)
+    — footer/nav links are the highest signal-to-noise for policy discovery."""
+    s = soup(html)
+    region_of: dict[int, str] = {}
+    for tag_name, region in (("nav", "nav"), ("footer", "footer"), ("header", "nav")):
+        for container in s.find_all(tag_name):
+            for a in container.find_all("a", href=True):
+                region_of[id(a)] = region
+    # role/class heuristics for sites that don't use semantic <nav>/<footer>.
+    for container in s.find_all(attrs={"class": re.compile(r"(footer|nav|menu)", re.I)}):
+        for a in container.find_all("a", href=True):
+            region_of.setdefault(id(a), "footer")
+
+    out = []
+    for a in s.find_all("a", href=True):
+        href = a["href"].strip()
+        if href.startswith(("mailto:", "tel:", "javascript:", "#")):
+            continue
+        absolute = urljoin(base_url, href)
+        if urlsplit(absolute).scheme not in ("http", "https"):
+            continue
+        out.append({"url": absolute, "text": a.get_text(" ").strip(),
+                    "region": region_of.get(id(a), "body")})
+    return out
+
+
+def parse_sitemap_urls(xml: str, base_url: str, limit: int = 2000) -> list[str]:
+    """Extract <loc> URLs from a sitemap or sitemap-index. Pure parse; the caller
+    fetches nested sitemaps through safe_fetch if it wants them."""
+    if not xml:
+        return []
+    locs = re.findall(r"<loc>\s*([^<\s]+)\s*</loc>", xml, re.I)
+    out = []
+    for loc in locs[:limit]:
+        absolute = urljoin(base_url, loc.strip())
+        if urlsplit(absolute).scheme in ("http", "https"):
+            out.append(absolute)
+    return out
+
+
+def dedup_key(url: str) -> str:
+    """Dedup key that strips ONLY tracking/flow params (utm_*, ?return=, session
+    ids) but PRESERVES content-identifying params — so `?page=create+a+return`
+    and `?page=track+order` stay distinct candidates, while `?utm_source=x`
+    variants collapse. This is what keeps the Jumia refund page from being merged
+    away, without exploding the candidate set on tracking noise."""
+    parts = urlsplit(url or "")
+    kept = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True)
+            if k.lower() not in TRACKING_PARAMS and k.lower() not in FLOW_QUERY_PARAMS]
+    kept.sort()
+    query = "&".join(f"{k}={v}" for k, v in kept)
+    path = (parts.path or "/").rstrip("/") or "/"
+    return f"{parts.scheme}://{parts.netloc.lower()}{path}?{query}"
+
+
+def content_fingerprint(text: str, length: int = 2000) -> str:
+    """Normalized text prefix for near-duplicate comparison (shared-template
+    detection). Cheap and deterministic."""
+    return re.sub(r"\s+", " ", (text or "").lower()).strip()[:length]
+
+
+def near_duplicate(a: str, b: str, threshold: float = 0.9) -> bool:
+    """True if two fetched pages are near-identical text — the signal that a site
+    is dominated by shared chrome/template rather than page-specific content
+    (v1.5: crawl.limitations 'shared_template_content_suspected')."""
+    if not a or not b:
+        return False
+    return SequenceMatcher(None, a, b).quick_ratio() >= threshold
+
 
 # Content signal categories per policy type. classify_policy_content scores a
 # fetched page by how many of these categories its text hits — that score, not
@@ -170,6 +415,16 @@ def visible_text(html: str) -> str:
     for tag in s(["script", "style", "noscript", "template"]):
         tag.decompose()
     return re.sub(r"\s+", " ", s.get_text(" ")).strip()
+
+
+def page_title(html: str) -> str:
+    """The page's <title>, falling back to its first <h1> — a strong context
+    signal for classification and the discovered_policies label."""
+    s = soup(html)
+    if s.title and s.title.get_text(strip=True):
+        return s.title.get_text(strip=True)
+    h1 = s.find("h1")
+    return h1.get_text(" ", strip=True) if h1 else ""
 
 
 def extract_links(html: str, base_url: str) -> list[dict]:

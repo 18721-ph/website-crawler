@@ -23,7 +23,7 @@ class Investigation(models.Model):
         PORTAL = "portal"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
-    schema_version = models.CharField(max_length=8, default="1.4")
+    schema_version = models.CharField(max_length=8, default="1.5")
 
     # Attribution — immutable after creation, mirrored to the audit log (Phase 8).
     # officer_id comes from the verified handoff token once Phase 9 lands; until

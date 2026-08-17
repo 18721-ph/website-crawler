@@ -1,20 +1,19 @@
 import type { Investigation } from "../../api/types";
 import { Card, Empty } from "../ui/Card";
-import { Badge } from "../ui/StatusBadge";
+import { TermBadge } from "../ui/StatusBadge";
 import type { ExecutiveSummary } from "../../api/summary";
+import { SECTION, REDIRECT } from "../../lib/labels";
 
 export function RedirectChain({ inv, summary }:
   { inv: Investigation; summary: ExecutiveSummary }) {
   const chain = inv.redirect_chain ?? [];
   return (
-    <Card title="Redirect chain"
-      sub="Every hop is SSRF-checked fresh; the guard blocks a hop that resolves inward">
+    <Card title={SECTION.redirects}
+      sub="Each step this link takes before landing. Steps pointing to an internal address are refused for safety.">
       <div className="mb-3">
-        {summary.redirectedOffsite
-          ? <Badge tone="bad">final domain differs from the input domain</Badge>
-          : <Badge tone="ok">stays on the input domain</Badge>}
+        <TermBadge d={summary.redirectedOffsite ? REDIRECT.offsite : REDIRECT.onsite} />
       </div>
-      {chain.length === 0 ? <Empty>No redirect hops recorded.</Empty> : (
+      {chain.length === 0 ? <Empty>This link goes straight to its destination (no redirects).</Empty> : (
         <ol className="space-y-2">
           {chain.map((h, i) => (
             <li key={i} className="flex items-start gap-3">
@@ -24,9 +23,7 @@ export function RedirectChain({ inv, summary }:
                 <div className="mt-0.5 flex items-center gap-2 text-xs text-muted">
                   {h.http_status && <span>HTTP {h.http_status}</span>}
                   {h.ip && <span>· {h.ip}</span>}
-                  {h.ssrf_verdict === "blocked"
-                    ? <Badge tone="bad">blocked by guard</Badge>
-                    : <Badge tone="ok">allowed</Badge>}
+                  <TermBadge d={h.ssrf_verdict === "blocked" ? REDIRECT.hopBlocked : REDIRECT.hopAllowed} />
                 </div>
               </div>
             </li>

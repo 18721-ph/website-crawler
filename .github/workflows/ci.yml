@@ -95,3 +95,67 @@ jobs:
 
       - name: Build
         run: npm run build
+
+      - name: Upload built SPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
+
+  # H1 — verify the nginx serving shape end-to-end so a routing regression can't
+  # land silently: a request through /static/ MUST be served from disk by nginx,
+  # and a request through / MUST be proxied to gunicorn. Uses the real compose
+  # stack (postgres, redis, web, nginx) — deliberately NOT the heavy Chromium
+  # render-worker image (CELERY_TASK_ALWAYS_EAGER lets healthz pass without it).
+  nginx-routing:
+    runs-on: ubuntu-latest
+    needs: build-frontend
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch built SPA into frontend/dist
+        uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
+
+      - name: Start stack (postgres, redis, web, nginx)
+        env:
+          CELERY_TASK_ALWAYS_EAGER: "1"
+        run: docker compose up -d --build postgres redis web nginx
+
+      - name: Wait for the app to answer through nginx
+        run: |
+          for i in $(seq 1 40); do
+            if curl -fsS -m 5 http://localhost:8080/healthz >/dev/null 2>&1; then
+              echo "up through nginx after ${i} tries"; exit 0
+            fi
+            sleep 3
+          done
+          echo "::error::app never answered through nginx"; docker compose logs web nginx; exit 1
+
+      - name: "[static] nginx serves /static/ from disk"
+        run: |
+          # A stable collected asset (Django admin) — no hashed SPA filename needed.
+          code=$(curl -s -o /dev/null -w "%{http_code}" -m 10 http://localhost:8080/static/admin/css/base.css)
+          echo "GET /static/admin/css/base.css -> $code"
+          test "$code" = "200" || { echo "::error::static asset not served by nginx"; exit 1; }
+
+      - name: "[static] the built SPA bundle is served too"
+        run: |
+          asset=$(grep -oE '/static/assets/[^"]+\.js' frontend/dist/index.html | head -1)
+          echo "SPA asset from index.html: $asset"
+          code=$(curl -s -o /dev/null -w "%{http_code}" -m 10 "http://localhost:8080${asset}")
+          echo "GET ${asset} -> $code"
+          test "$code" = "200" || { echo "::error::SPA bundle not served by nginx"; exit 1; }
+
+      - name: "[proxy] / is routed through to gunicorn (healthz)"
+        run: |
+          body=$(curl -s -m 10 http://localhost:8080/healthz)
+          code=$(curl -s -o /dev/null -w "%{http_code}" -m 10 http://localhost:8080/healthz)
+          echo "GET /healthz -> $code $body"
+          test "$code" = "200" || { echo "::error::proxy to gunicorn failed"; exit 1; }
+
+      - name: Tear down
+        if: always()
+        run: docker compose down -v

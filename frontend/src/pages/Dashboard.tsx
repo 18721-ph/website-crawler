@@ -4,7 +4,8 @@ import { api } from "../api/client";
 import type { InvestigationSummary } from "../api/types";
 import { PageHeader } from "../components/Layout";
 import { Card } from "../components/ui/Card";
-import { BandBadge, Badge } from "../components/ui/StatusBadge";
+import { BandBadge, TermBadge } from "../components/ui/StatusBadge";
+import { investigationStatus } from "../lib/labels";
 
 export function Dashboard() {
   const nav = useNavigate();
@@ -21,19 +22,19 @@ export function Dashboard() {
   return (
     <div>
       <PageHeader title="Dashboard"
-        subtitle="Merchant website due-diligence — start a check or review recent investigations." />
+        subtitle="Check a merchant's website, or review recent investigations." />
 
       <div className="mb-5 grid gap-4 sm:grid-cols-3">
         <Stat label="Recent investigations" value={rows.length} />
         <Stat label="Flagged for review" value={review} tone="warn" />
-        <Stat label="High-risk" value={highRisk} tone="bad" />
+        <Stat label="High risk" value={highRisk} tone="bad" />
       </div>
 
       <Card className="mb-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-base font-bold text-ink">Investigate a merchant</h2>
-            <p className="text-[13px] text-muted">Enter a website URL to run the full due-diligence pipeline.</p>
+            <h2 className="text-base font-bold text-ink">Check a merchant website</h2>
+            <p className="text-[13px] text-muted">Enter a website address to run all the checks.</p>
           </div>
           <button onClick={() => nav("/investigate")}
             className="inline-flex items-center gap-2 rounded-full bg-brand-purple px-5 py-2.5 text-sm font-semibold text-white hover:bg-brand-purple-hover">
@@ -52,7 +53,7 @@ export function Dashboard() {
                   <span className="font-medium text-ink">{r.domain || r.input_url}</span>
                   <span className="flex items-center gap-2">
                     {r.band ? <BandBadge band={r.band} />
-                      : <Badge tone={r.status === "failed" ? "bad" : "warn"}>{r.status}</Badge>}
+                      : <TermBadge d={investigationStatus(r.status)} />}
                     <span className="text-xs text-muted">{(r.created_at || "").slice(0, 10)}</span>
                   </span>
                 </Link>

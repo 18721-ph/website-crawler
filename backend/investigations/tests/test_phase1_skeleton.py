@@ -52,7 +52,7 @@ def test_get_returns_full_schema_shaped_record(client: Client):
     assert detail.status_code == 200
     data = detail.json()
     assert data["status"] == "done"
-    assert data["schema_version"] == "1.4"
+    assert data["schema_version"] == "1.5"
     # Phase 3-6 modules are populated (stubbed in tests).
     for module in ("whois", "dns", "ssl", "subdomains", "crawl", "tech_stack"):
         assert data[module]["status"] == "found"

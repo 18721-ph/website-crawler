@@ -4,27 +4,46 @@ Accepted-for-now decisions that must be resolved before real merchant traffic,
 tracked explicitly rather than left as "how it happens to work." Precedent: the
 DNS-rebinding note (Phase 2) was surfaced this way and later actually fixed.
 
-## H1 — Static / SPA serving in production (owner: infra, before rollout)
+## H1 — Static / SPA serving in production (RESOLVED 2026-08-17)
 
-**Current state (dev/staging only):** the built React SPA (`frontend/dist`) is
-bind-mounted into the backend container at `/app/frontend_dist` and served by
-Django — `gateway.views.spa_index` returns `index.html` and Django's
-`staticfiles` serves `/static/assets/*` (see `docker-compose.yml`,
-`FRONTEND_DIST_DIR`).
+**Was:** the built SPA (`frontend/dist`) bind-mounted and served by `runserver`'s
+staticfiles handler — a dev convenience, not a deployment artifact (Django should
+not serve static in production, and `runserver` is not a production server).
 
-**Why it's not production-shaped:** Django should not serve static assets in
-production, and a bind-mounted build directory is a dev convenience, not a
-deployment artifact.
+**Fix (done): nginx in front** — the standard, single-responsibility Django+SPA
+split (chosen over WhiteNoise so the app server doesn't also serve JS bundles, and
+so the edge is a natural home for future rate-limiting / security headers / TLS).
 
-**Target (pick one, before rollout):**
-- **Bake assets into an image** at build time (multi-stage: build `frontend/`,
-  `COPY --from=build dist → backend image`), and serve via WhiteNoise; **or**
-- **nginx in front** (standard Django+SPA split): nginx serves `frontend/dist`
-  directly and proxies `/api/`, `/start`, `/handoff-required` to Django, so
-  Django never touches static file serving. This is the preferred shape.
+- `nginx/nginx.conf` (committed): `location /static/` is served straight from disk
+  (a shared `staticfiles` volume); **everything else proxies to gunicorn**. nginx
+  NEVER serves `index.html` itself.
+- The web service now runs **gunicorn** and `collectstatic --clear` gathers the
+  SPA bundle AND Django admin/DRF assets into the shared volume nginx reads
+  (`STATIC_ROOT`). Under gunicorn `/static/*` would otherwise fall into the SPA
+  catch-all — nginx intercepting it first is what makes the deployed shape correct.
+- **`spa_index` is preserved as the single routing/auth authority:** the SPA shell
+  (`/`) still proxies to Django, so the session gate AND the officer/merchant
+  `<meta>` injection remain. Verified live: `GET /` through nginx returns the
+  Django shell WITH the injected `officer-email` meta (not a raw nginx index.html).
+- **Non-breaking transition:** the Origin lockdown / CSRF trust became multi-valued
+  (`CRAWLER_ORIGINS`), so fronting the app with nginx (`:8080`) adds an entry
+  origin WITHOUT dropping the still-valid direct/vite `:8000` origin — the exact
+  silent origin/routing breakage this project has hit before during moves.
 
-Either way `spa_index`'s meta-injection of officer/merchant context must be
-preserved (or moved to an API call the SPA makes on load).
+**Live-verified (2026-08-17):** through nginx `:8080` — `/static/assets/*.js` →
+200 `application/javascript`; `/static/admin/css/base.css` → 200 (collectstatic
+gathered Django assets too); `/healthz` → 200 proxied to gunicorn; `/` → 200 Django
+shell with meta.
+
+**CI guard:** a `nginx-routing` job (`.github/workflows/ci.yml`) stands up the real
+compose stack (postgres/redis/web/nginx — deliberately NOT the heavy Chromium
+worker; `CELERY_TASK_ALWAYS_EAGER` lets healthz pass) and asserts a `/static/` path
+serves from disk and `/healthz` reaches gunicorn — so a routing regression can't
+land silently.
+
+*Note:* the dev compose keeps `DEBUG=1` (dev bypass etc.); a real production
+deployment additionally sets `DEBUG=0`, `SESSION_COOKIE_SECURE=1`, a real
+`JWT_HANDOFF_SECRET`, and TLS termination at nginx.
 
 ## H2 — DNS rebinding (RESOLVED, kept for the record)
 

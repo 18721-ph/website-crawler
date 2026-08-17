@@ -10,7 +10,7 @@ export function Card({ title, sub, children, className = "" }: {
   );
 }
 
-export function KV({ rows }: { rows: Array<[string, React.ReactNode]> }) {
+export function KV({ rows }: { rows: Array<[React.ReactNode, React.ReactNode]> }) {
   return (
     <dl className="grid grid-cols-[150px_1fr] gap-x-4 gap-y-2 text-sm">
       {rows.map(([k, v], i) => (

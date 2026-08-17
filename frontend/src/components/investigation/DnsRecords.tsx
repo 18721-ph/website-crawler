@@ -1,32 +1,43 @@
 import type { Investigation } from "../../api/types";
 import { Card, Empty } from "../ui/Card";
 import { ModuleStatusBadge } from "../ui/StatusBadge";
+import { SECTION } from "../../lib/labels";
+
+// Each DNS record type, named in plain terms. The technical code (A, MX, …) is
+// kept as a small tag for anyone who knows it.
+const RECORD_TYPES: Array<{ code: string; name: string }> = [
+  { code: "A", name: "Server addresses (where the site is hosted)" },
+  { code: "AAAA", name: "Server addresses (IPv6)" },
+  { code: "MX", name: "Email servers" },
+  { code: "TXT", name: "Text records (verification / email policy)" },
+  { code: "NS", name: "Nameservers (who controls the domain)" },
+  { code: "CNAME", name: "Aliases" },
+];
 
 export function DnsRecords({ inv }: { inv: Investigation }) {
   const dns = inv.dns;
-  if (!dns) return <Card title="DNS"><Empty>No DNS data.</Empty></Card>;
-  const types = ["A", "AAAA", "MX", "TXT", "NS", "CNAME"];
+  if (!dns) return <Card title={SECTION.dns}><Empty>No traffic-routing data.</Empty></Card>;
   return (
-    <Card title="DNS records">
+    <Card title={SECTION.dns} sub="The records that tell the internet where this website's traffic goes (DNS).">
       <div className="mb-3"><ModuleStatusBadge status={dns.status} /></div>
-      <div className="space-y-2">
-        {types.map((t) => {
-          const vals = dns.records?.[t] ?? [];
+      <div className="space-y-2.5">
+        {RECORD_TYPES.map((t) => {
+          const vals = dns.records?.[t.code] ?? [];
           return (
-            <div key={t} className="grid grid-cols-[64px_1fr] gap-3 text-sm">
-              <span className="font-mono font-semibold text-muted">{t}</span>
+            <div key={t.code} className="grid grid-cols-[220px_1fr] gap-3 text-sm">
+              <span className="text-muted">
+                {t.name}{" "}
+                <span className="font-mono text-[11px] text-muted/70">{t.code}</span>
+              </span>
               <span className="break-words text-ink">
                 {vals.length ? vals.join(", ")
-                  : <span className="text-muted">{dns.lookup_errors?.[t]
-                      ? `lookup error: ${dns.lookup_errors[t]}` : "none"}</span>}
+                  : <span className="text-muted">{dns.lookup_errors?.[t.code]
+                      ? `couldn't look up: ${dns.lookup_errors[t.code]}` : "none"}</span>}
               </span>
             </div>
           );
         })}
       </div>
-      {dns.a_aaaa_source && (
-        <p className="mt-3 text-xs text-muted">A/AAAA source: {dns.a_aaaa_source}</p>
-      )}
     </Card>
   );
 }

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../api/client";
-import { PageHeader } from "../components/Layout";
+import { Breadcrumbs, PageHeader } from "../components/Layout";
 import { Card } from "../components/ui/Card";
 
 // merchant_url prefill comes from a meta tag the gateway injects from the JWT.
@@ -31,11 +31,15 @@ export function NewInvestigation() {
 
   return (
     <div>
+      <Breadcrumbs items={[
+        { label: "Dashboard", to: "/" },
+        { label: "New investigation" },
+      ]} />
       <PageHeader title="New investigation"
-        subtitle="Enter a merchant's website to run WHOIS, DNS, SSL, subdomain, crawl, tech and risk checks." />
+        subtitle="Enter a merchant's website to run the full set of registration, security, content and risk checks." />
       <Card title="Start an investigation"
-        sub="The URL is normalized and SSRF-checked before any request is made.">
-        <label className="mb-1.5 block text-[13px] font-semibold text-ink">Merchant website URL</label>
+        sub="The address is checked for safety before we contact the site.">
+        <label className="mb-1.5 block text-[13px] font-semibold text-ink">Merchant website address</label>
         <input value={url} onChange={(e) => setUrl(e.target.value)}
           onKeyDown={(e) => e.key === "Enter" && start()} placeholder="example.com"
           className="w-full rounded-lg border border-line p-3 text-ink outline-none focus:border-brand-purple focus:ring-2 focus:ring-brand-purple-soft" />
@@ -45,9 +49,14 @@ export function NewInvestigation() {
             className="inline-flex items-center gap-2 rounded-full bg-brand-purple px-5 py-2.5 text-sm font-semibold text-white hover:bg-brand-purple-hover disabled:opacity-50">
             ▶ {busy ? "Starting…" : "Start investigation"}
           </button>
-          <label className="flex items-center gap-2 text-sm text-muted">
+          <button type="button" onClick={() => nav(-1)}
+            className="rounded-full border border-line px-5 py-2.5 text-sm font-semibold text-brand-purple hover:bg-brand-purple-soft">
+            Cancel
+          </button>
+          <label className="flex items-center gap-2 text-sm text-muted"
+            title="Ignore a result from the last 24 hours and check the site again now.">
             <input type="checkbox" checked={force} onChange={(e) => setForce(e.target.checked)} />
-            Force re-check (bypass 24h cache)
+            Re-check now (ignore recent result)
           </label>
         </div>
       </Card>

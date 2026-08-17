@@ -460,7 +460,11 @@ def test_probe_does_not_run_for_unmentioned_policies():
                         rate_limiter=None, max_depth=1)
     for ptype in parse.POLICY_TYPES:
         assert result["policies"][ptype]["status"] == "not_found"
-    assert calls == ["https://acme.example/"]   # only the homepage, no probes
+    # Discovery always tries sitemap.xml (one bounded, guarded fetch) — but with
+    # NO policy mentioned, ZERO conventional probe paths fan out.
+    assert set(calls) == {"https://acme.example/", "https://acme.example/sitemap.xml"}
+    assert not any(w in u for u in calls
+                   for w in ("privacy", "refund", "return", "terms", "shipping", "cookie"))
 
 
 def test_render_is_not_attempted_on_a_bot_wall():

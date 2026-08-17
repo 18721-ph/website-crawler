@@ -1,11 +1,13 @@
 {% load static %}<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Link expired · Due Diligence</title>
+<title>Link expired · Web Crawler</title>
 <link rel="stylesheet" href="{% static 'gateway/theme.css' %}"></head>
 <body>
 <div class="card center-card">
-  <div class="avatar" style="margin:0 auto 16px">DD</div>
+  <div style="display:inline-flex;background:var(--primary);border-radius:12px;padding:12px 18px;margin:0 auto 16px">
+    <img src="{% static 'gateway/logo.png' %}" alt="Zamupay Web Crawler" style="height:26px;display:block">
+  </div>
   <h1 style="color:var(--ink);font-size:20px">Link expired or invalid</h1>
   <p class="muted">This access link could not be verified. It may have expired, already
      been used, or been tampered with. Return to the merchant portal and open the

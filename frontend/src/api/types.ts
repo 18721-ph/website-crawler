@@ -11,17 +11,26 @@ export type PolicyStatus =
 
 export interface PolicyResult {
   status: PolicyStatus;
-  link_url: string | null;
+  confidence: number;            // v1.5: 0–1 blended multi-signal score
+  link_url: string | null;       // v1.5: the URL actually checked (any attempted status)
   link_text: string | null;
   unverified_reason: "guard_blocked" | "fetch_error" | null;
+  probed?: boolean;
   fetch: {
     http_status: number;
     final_url: string;
     content_length: number;
     content_signals: string[];
-    signal_score: number;
+    signal_score: number;        // content-only relevance (decides `verified`)
   } | null;
   excerpt: string | null;
+}
+
+export interface DiscoveredPolicy {
+  type: string;
+  url: string;
+  title: string | null;
+  confidence: number;
 }
 
 export interface RiskIndicator {
@@ -96,6 +105,7 @@ export interface Investigation {
     pages_crawled: number; pages_limit: number; render_engine_used: string;
     bot_challenge_detected: boolean;
     policies: Record<string, PolicyResult>;
+    discovered_policies?: DiscoveredPolicy[];
     pricing: {
       status: ModuleStatus; currencies_seen: string[];
       samples: Array<{ raw: string; currency: string | null; amount: number | null; page_url: string }>;
