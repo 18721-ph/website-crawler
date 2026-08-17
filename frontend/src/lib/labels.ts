@@ -146,8 +146,30 @@ export const POLICY_NAME: Record<string, string> = {
   cookie: "Cookie policy",
 };
 
+// v1.6 document-type registry (schema §5.2.2) → plain names. A page's document
+// TYPE is what it IS; it is separate from the five required compliance slots.
+export const DOCUMENT_TYPE_LABEL: Record<string, string> = {
+  privacy_policy: "Privacy policy",
+  privacy_choices: "Privacy choices / opt-out",
+  terms: "Terms of service",
+  refund_return: "Refund / return policy",
+  shipping_delivery: "Shipping / delivery policy",
+  cookie: "Cookie policy",
+  subscription_terms: "Subscription terms",
+  sms_terms: "SMS / messaging terms",
+  accessibility: "Accessibility",
+  legal_notice: "Legal notice",
+  other_legal: "Other legal / policy page",
+};
+
+export function documentTypeLabel(type?: string | null): string {
+  if (!type) return "";
+  return DOCUMENT_TYPE_LABEL[type] ?? type.replace(/_/g, " ");
+}
+
 // Plain names for the OTHER policy/legal pages found beyond the five required
-// (crawl.discovered_policies, v1.5).
+// (crawl.discovered_policies). v1.6: `type` is a document-type from the registry
+// above; fall back to the older best-guess labels, then a de-underscored string.
 export const DISCOVERED_POLICY_LABEL: Record<string, string> = {
   aml_kyc: "Anti-money laundering / KYC",
   acceptable_use: "Acceptable use",
@@ -166,7 +188,33 @@ export const DISCOVERED_POLICY_LABEL: Record<string, string> = {
 };
 
 export function discoveredLabel(type: string): string {
-  return DISCOVERED_POLICY_LABEL[type] ?? type.replace(/_/g, " ");
+  return DISCOVERED_POLICY_LABEL[type] ?? DOCUMENT_TYPE_LABEL[type] ?? type.replace(/_/g, " ");
+}
+
+// v1.6: why a candidate was rejected / penalised (schema §5.2.3) → officer wording.
+export function candidateRejection(reason?: string | null): string {
+  if (!reason) return "";
+  if (reason === "privacy_choices_not_primary_privacy")
+    return "This is a privacy choices / opt-out page, not the main privacy policy.";
+  if (reason.startsWith("topic_mismatch"))
+    return "The page's main topic read as a different policy — accepted only as a fallback.";
+  const map: Record<string, string> = {
+    content_did_not_verify: "The page content didn't match this policy.",
+    link_dead: "The link didn't work (dead or error page).",
+    guard_blocked: "The link pointed to an internal/private address — refused for safety.",
+    fetch_error: "We couldn't fetch this page.",
+    link_found_unverified: "We couldn't fetch this page.",
+  };
+  return map[reason] ?? reason.replace(/_/g, " ");
+}
+
+// Provenance of a chosen/attempted candidate → plain words.
+export function sourceLabel(source?: string | null): string {
+  const map: Record<string, string> = {
+    footer: "footer link", nav: "menu link", body: "page link",
+    policy_index: "policy index page", probe: "common address (guessed)",
+  };
+  return source ? (map[source] ?? source.replace(/_/g, " ")) : "";
 }
 
 // Confidence → short plain phrase (for the graded 0–1 signal alongside status).

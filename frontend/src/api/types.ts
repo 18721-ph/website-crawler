@@ -9,11 +9,33 @@ export type PolicyStatus =
   | "verified" | "link_dead" | "link_irrelevant_content"
   | "link_found_unverified" | "not_found" | "blocked";
 
+// v1.6: per-candidate debug trace (schema §5.2.3) — answers "why this / why not that?"
+export interface PolicyCandidate {
+  url: string;
+  source: string;                // footer | nav | body | policy_index | probe
+  anchor: string;
+  rank: number;
+  final_url?: string | null;
+  http_status?: number | null;
+  redirect_chain?: Array<{ url: string; http_status: number | null; ssrf_verdict?: string }>;
+  title?: string | null;
+  headings?: string[];
+  document_type?: string | null;
+  policy_scores?: Record<string, number>;
+  evidence?: string[];
+  selected?: boolean;
+  rejection_reason?: string | null;
+}
+
 export interface PolicyResult {
   status: PolicyStatus;
   confidence: number;            // v1.5: 0–1 blended multi-signal score
   link_url: string | null;       // v1.5: the URL actually checked (any attempted status)
   link_text: string | null;
+  document_type?: string | null; // v1.6: page's primary document type (registry, §5.2.2)
+  source?: string | null;        // v1.6: provenance of the chosen candidate
+  evidence?: string[];           // v1.6: signals behind the document type
+  candidates?: PolicyCandidate[];// v1.6: full per-candidate trace
   unverified_reason: "guard_blocked" | "fetch_error" | null;
   probed?: boolean;
   fetch: {
@@ -106,6 +128,7 @@ export interface Investigation {
     bot_challenge_detected: boolean;
     policies: Record<string, PolicyResult>;
     discovered_policies?: DiscoveredPolicy[];
+    crawler_version?: string;    // v1.6: crawler code build (stale-worker safeguard)
     pricing: {
       status: ModuleStatus; currencies_seen: string[];
       samples: Array<{ raw: string; currency: string | null; amount: number | null; page_url: string }>;
