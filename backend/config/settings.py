@@ -119,6 +119,14 @@ STATIC_ROOT = os.environ.get("STATIC_ROOT_DIR", str(BASE_DIR / "staticfiles"))
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
+# Request admission throttle (security remediation Phase 2). Per-officer rate on
+# the EXPENSIVE investigation entry point (POST /api/v1/investigate/) — applied
+# ONLY to InvestigateView, never globally, and entirely separate from the outbound
+# per-domain politeness limiter (net/fetch.redis_rate_limit). DRF rate format
+# "<n>/<period>"; env-overridable. 30/min is a conservative operational starting
+# point, not a fixed security invariant.
+INVESTIGATE_THROTTLE_RATE = os.environ.get("INVESTIGATE_THROTTLE_RATE", "30/min")
+
 REST_FRAMEWORK = {
     "DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"],
     "DEFAULT_PARSER_CLASSES": ["rest_framework.parsers.JSONParser"],
@@ -128,6 +136,9 @@ REST_FRAMEWORK = {
     # in one place rather than split across DRF's implicit CSRF behavior.
     "DEFAULT_AUTHENTICATION_CLASSES": [],
     "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.AllowAny"],
+    # No global throttle class — InvestigateView opts in via throttle_classes.
+    # Only the rate table is declared (SimpleRateThrottle reads it by scope).
+    "DEFAULT_THROTTLE_RATES": {"investigate": INVESTIGATE_THROTTLE_RATE},
 }
 
 # --- Celery ---------------------------------------------------------------
@@ -192,8 +203,12 @@ SESSION_COOKIE_SECURE = os.environ.get("SESSION_COOKIE_SECURE", "0") == "1"
 SESSION_COOKIE_AGE = 8 * 60 * 60  # 8h idle, per contract
 
 # --- JWT handoff (Phase 9 Part C / api-contract §1.2) --------------------
+# The insecure DEVELOPMENT fallback for the handoff secret. Named so the
+# gateway.E003 production check can compare against the EXACT effective value
+# without drift. NEVER valid in any deployed (DEBUG=False) environment.
+INSECURE_DEFAULT_JWT_HANDOFF_SECRET = "dev-shared-secret-change-me-in-any-deployed-environment"
 JWT_HANDOFF_SECRET = os.environ.get(
-    "JWT_HANDOFF_SECRET", "dev-shared-secret-change-me-in-any-deployed-environment")
+    "JWT_HANDOFF_SECRET", INSECURE_DEFAULT_JWT_HANDOFF_SECRET)
 JWT_HANDOFF_ISSUER = os.environ.get("JWT_HANDOFF_ISSUER", "merchant-portal")
 JWT_HANDOFF_AUDIENCE = os.environ.get("JWT_HANDOFF_AUDIENCE", "crawler-service")
 JWT_HANDOFF_LEEWAY = 30  # ±30s clock skew (contract §1.2)

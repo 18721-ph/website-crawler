@@ -381,7 +381,13 @@ AGE_GATE_PATTERNS = {
                             r"enter your date of birth", r"are you of legal"),
 }
 
-EMAIL_RE = re.compile(r"[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}")
+# Bounded quantifiers (were `+`) to prevent quadratic backtracking: a long run of
+# local-part characters with no `@` (or a long domain run with no `.tld`) was
+# re-scanned at every start position — O(n²), a real ReDoS reachable through crawled
+# page text via extract_contacts() (Phase 6C). The bounds are the RFC 5321 maxima
+# (local ≤64, domain ≤255, TLD ≤24), so every valid address still matches; per-
+# position work is now O(1) → linear overall.
+EMAIL_RE = re.compile(r"[a-zA-Z0-9._%+\-]{1,64}@[a-zA-Z0-9.\-]{1,255}\.[a-zA-Z]{2,24}")
 # Loose international phone: optional +, groups of digits with separators, 7-15 digits.
 PHONE_RE = re.compile(
     r"(?<![\w.])(?:\+?\d{1,3}[\s.\-]?)?(?:\(?\d{2,4}\)?[\s.\-]?){2,4}\d{2,4}(?![\w])"
@@ -394,7 +400,13 @@ CURRENCY_SYMBOLS = {
 CURRENCY_CODES = ("USD", "EUR", "GBP", "JPY", "INR", "NGN", "KES", "BRL", "CAD",
                   "AUD", "ZAR", "CNY", "CHF")
 _SYMBOL_ALT = "|".join(re.escape(s) for s in sorted(CURRENCY_SYMBOLS, key=len, reverse=True))
-_AMOUNT = r"\d{1,3}(?:[,\s]\d{3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?"
+# Bounded quantifiers (were `(?:…)*` and `\d+`) to prevent quadratic backtracking:
+# when this amount LEADS PRICE_CODE_RE and the trailing currency code fails to match,
+# an unbounded run of digits (or `,123` groups) was re-scanned at every start position
+# — O(n²), a real ReDoS reachable through crawled page text (Phase 6C). The bounds far
+# exceed any real price (grouped up to 10^21, or 18 plain digits, 2 decimals), so every
+# valid format still matches; per-position work is now O(1) → linear overall.
+_AMOUNT = r"\d{1,3}(?:[,\s]\d{3}){0,6}(?:\.\d{1,2})?|\d{1,18}(?:\.\d{1,2})?"
 PRICE_SYMBOL_RE = re.compile(rf"(?P<sym>{_SYMBOL_ALT})\s?(?P<amt>{_AMOUNT})")
 PRICE_CODE_RE = re.compile(rf"(?P<amt>{_AMOUNT})\s?(?P<code>{'|'.join(CURRENCY_CODES)})\b")
 

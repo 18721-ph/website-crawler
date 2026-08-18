@@ -15,6 +15,21 @@ def eager_celery(settings):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_default_cache():
+    """Clear the default cache around every test. pytest-django does NOT reset the
+    (locmem) cache between tests, so without this the Phase-2 per-officer admission
+    throttle's counters — and the handoff jti replay store — would leak across
+    tests: many tests POST /investigate as the same default officer, and their
+    cumulative count would trip the throttle in later tests (a false 429). Clearing
+    keeps each test's throttle/replay state its own, so assertions reflect real
+    behavior, not fixture ordering."""
+    from django.core.cache import cache
+    cache.clear()
+    yield
+    cache.clear()
+
+
+@pytest.fixture(autouse=True)
 def _officer_session(request):
     """Authenticate the test `client` through the REAL JWT handoff so every API
     test carries a verified officer session — the same path production uses,

@@ -49,6 +49,7 @@ from .serializers import (
     InvestigationSummarySerializer,
 )
 from .tasks import run_investigation
+from .throttling import InvestigateOfficerThrottle
 
 AUTH_REQUIRED = Response(
     {"error": {"code": "authentication_required",
@@ -66,6 +67,11 @@ def _host(url: str) -> str:
 
 
 class InvestigateView(APIView):
+    # Per-officer admission throttle (security remediation Phase 2), scoped to THIS
+    # view only. Runs in DRF's initial() before post(); an unauthenticated caller
+    # has no session key and is left for the current_officer gate below (401).
+    throttle_classes = [InvestigateOfficerThrottle]
+
     def post(self, request):
         # The ONLY identity source is the verified handoff session (Phase 9).
         # No placeholder, no DEBUG bypass: no session ⇒ no investigation.
@@ -212,6 +218,14 @@ class InvestigateView(APIView):
 
 class InvestigationDetailView(APIView):
     def get(self, request, investigation_id):
+        # Investigations are a SHARED compliance resource (domain cache/dedup hand
+        # one officer another's record by design), so any verified officer may read
+        # any investigation — but an UNAUTHENTICATED caller may read none. Gate
+        # BEFORE the lookup so a missing session returns 401 regardless of whether
+        # the id exists (no existence leak; UUID unguessability is not authz).
+        officer_id, _ = current_officer(request)
+        if officer_id is None:
+            return AUTH_REQUIRED
         try:
             # Prefetch the append-only audit trail (H3) so the detail response
             # carries it in one round-trip without an N+1.
@@ -230,6 +244,12 @@ class InvestigationListView(APIView):
     """Paginated summary history (api-contract §2.3)."""
 
     def get(self, request):
+        # Shared visibility for verified officers only — same gate as the detail
+        # view. The list is not officer-scoped (that is the intended shared model);
+        # the fix here is purely that an unauthenticated caller may not read it.
+        officer_id, _ = current_officer(request)
+        if officer_id is None:
+            return AUTH_REQUIRED
         qs = Investigation.objects.all()
         merchant_id = request.query_params.get("merchant_id")
         domain = request.query_params.get("domain")
