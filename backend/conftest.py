@@ -3,49 +3,9 @@ from urllib.parse import urlsplit
 
 import pytest
 
-from investigations.net.fetch import FetchResult
+from crawler.net.fetch import FetchResult
 
 PUBLIC_IP = "93.184.216.34"
-
-
-@pytest.fixture(autouse=True)
-def eager_celery(settings):
-    settings.CELERY_TASK_ALWAYS_EAGER = True
-    settings.CELERY_TASK_EAGER_PROPAGATES = True
-
-
-@pytest.fixture(autouse=True)
-def _isolate_default_cache():
-    """Clear the default cache around every test. pytest-django does NOT reset the
-    (locmem) cache between tests, so without this the Phase-2 per-officer admission
-    throttle's counters — and the handoff jti replay store — would leak across
-    tests: many tests POST /investigate as the same default officer, and their
-    cumulative count would trip the throttle in later tests (a false 429). Clearing
-    keeps each test's throttle/replay state its own, so assertions reflect real
-    behavior, not fixture ordering."""
-    from django.core.cache import cache
-    cache.clear()
-    yield
-    cache.clear()
-
-
-@pytest.fixture(autouse=True)
-def _officer_session(request):
-    """Authenticate the test `client` through the REAL JWT handoff so every API
-    test carries a verified officer session — the same path production uses,
-    not a bypass. Opt out with @pytest.mark.no_auth (e.g. to assert the API
-    refuses an anonymous request)."""
-    if "client" not in request.fixturenames:
-        return
-    if request.node.get_closest_marker("no_auth"):
-        return
-    if not request.node.get_closest_marker("django_db"):
-        return  # session needs the DB; non-db client tests don't authenticate
-    from gateway.testing import mint_handoff_token
-
-    client = request.getfixturevalue("client")
-    resp = client.get(f"/start?token={mint_handoff_token()}")
-    assert resp.status_code in (302, 200), "handoff fixture failed to authenticate"
 
 
 def _fake_getaddrinfo(host, *args, **kwargs):
@@ -118,27 +78,40 @@ STUB_TECH = {
 @pytest.fixture(autouse=True)
 def no_real_network(request):
     """No test may hit real DNS or HTTP. Guard logic still runs for real —
-    only the OS resolver, the task's fetch layer, and the Phase 3 services
-    are faked. Individual tests override these patches for specific
+    only the OS resolver, the pipeline's fetch layer, and the intelligence
+    services are faked. Individual tests override these patches for specific
     scenarios. Tests marked `live` opt out entirely (excluded from default
     runs via addopts)."""
     if request.node.get_closest_marker("live"):
         yield
         return
     with (
-        mock.patch("investigations.net.guard.socket.getaddrinfo", _fake_getaddrinfo),
-        mock.patch("investigations.tasks.safe_fetch", _stub_safe_fetch),
+        mock.patch("crawler.net.guard.socket.getaddrinfo", _fake_getaddrinfo),
+        mock.patch("crawler.service.safe_fetch", _stub_safe_fetch),
         mock.patch(
-            "investigations.tasks.fetch_robots",
+            "crawler.service.fetch_robots",
             return_value={"status": "not_found", "crawl_delay": None,
                           "disallowed_paths": []},
         ),
-        mock.patch("investigations.tasks.whois_lookup", return_value=dict(STUB_WHOIS)),
-        mock.patch("investigations.tasks.dns_lookup", return_value=dict(STUB_DNS)),
-        mock.patch("investigations.tasks.ssl_check", return_value=dict(STUB_SSL)),
-        mock.patch("investigations.tasks.discover_subdomains",
+        mock.patch("crawler.service.whois_lookup", return_value=dict(STUB_WHOIS)),
+        mock.patch("crawler.service.dns_lookup", return_value=dict(STUB_DNS)),
+        mock.patch("crawler.service.ssl_check", return_value=dict(STUB_SSL)),
+        mock.patch("crawler.service.discover_subdomains",
                    return_value=dict(STUB_SUBDOMAINS)),
-        mock.patch("investigations.tasks.crawl_site", return_value=dict(STUB_CRAWL)),
-        mock.patch("investigations.tasks.fingerprint_tech", return_value=dict(STUB_TECH)),
+        mock.patch("crawler.service.crawl_site", return_value=dict(STUB_CRAWL)),
+        mock.patch("crawler.service.fingerprint_tech", return_value=dict(STUB_TECH)),
     ):
         yield
+
+
+@pytest.fixture(autouse=True)
+def fast_politeness():
+    """The in-process politeness limiter would make unit tests crawl at 1 req/s
+    per hostname. Reset its table around each test so pacing state never leaks
+    between tests (tests that exercise pacing use their own hostnames/clock)."""
+    from crawler.net import fetch
+    with fetch._rate_lock:
+        fetch._last_fetch_at.clear()
+    yield
+    with fetch._rate_lock:
+        fetch._last_fetch_at.clear()

@@ -1,22 +1,18 @@
 Django==6.1
 djangorestframework==3.18.0
-celery[redis]==5.6.3
-redis==6.4.0
-psycopg[binary]==3.3.4
-python-dotenv==1.2.2
-requests==2.34.2
-# imported directly by investigations/fetch.py (pinned-IP transport)
+# imported directly by crawler/net/fetch.py (pinned-IP transport)
 urllib3==2.7.0
 certifi==2026.7.22
-# Phase 3 domain intelligence
+# domain intelligence (WHOIS/DNS/SSL)
 dnspython==2.8.0
 cryptography==50.0.0
 python-dateutil==2.9.0.post0
-# Phase 4 — shared PSL-based registrable-domain helper (offline: bundled snapshot)
+# shared PSL-based registrable-domain helper (offline: bundled snapshot)
 tldextract==5.3.2
-# Phase 5 — crawl & content extraction
+# crawl & content extraction
 beautifulsoup4==4.15.0
-# Phase 9 — portal JWT handoff + CORS origin lockdown
-PyJWT==2.13.0
-django-cors-headers==4.9.0
-gunicorn==23.0.0
+
+# OPTIONAL — JS rendering for near-empty (JS-rendered) pages. Only needed where
+# RENDER_ENABLED=1; after installing run:
+#   python -m playwright install --with-deps chromium
+# playwright==1.62.0

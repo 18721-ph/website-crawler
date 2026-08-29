@@ -1,15 +1,10 @@
-# Python / Django / Celery (backend/) — patterns are unanchored so they match
-# under backend/ as well as anywhere else.
+# Python (backend/) — patterns are unanchored so they match under backend/ too.
 venv/
 __pycache__/
 *.pyc
 .pytest_cache/
 .ruff_cache/
 db.sqlite3
-celerybeat-schedule*
 .env
-staticfiles/
 
-# React (frontend/)
-frontend/node_modules/
-frontend/dist/
+django.env/
