@@ -245,9 +245,4 @@ CRAWLER_ORIGINS, INVESTIGATION_CACHE_HOURS, throttle rates, …) are gone.
 
 ## Running the tests
 
-```
-cd backend
-pip install -r requirements.txt -r requirements-dev.txt
-python -m pytest -q          # 223 tests; network + DB fully mocked/blocked
-python -m pytest -q -m live  # optional: hits real rdap.org / badssl.com / crt.sh
-```
+`
