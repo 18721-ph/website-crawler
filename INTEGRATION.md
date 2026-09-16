@@ -26,7 +26,6 @@ backend/
   conftest.py, pyproject.toml, requirements*.txt, manage.py
 ```
 
-## What was removed (and why)
 
 | Removed | Why |
 |---|---|
