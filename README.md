@@ -10,6 +10,8 @@ fingerprinting.
 It is designed to be embedded in the **Merchant Onboarding Portal**, which owns
 authentication, authorization, infrastructure, and the frontend. The crawler
 persists nothing: `inspect_website(url)` returns a transient, JSON-ready dict.
+A small standalone React demo is also included in `frontend/` for running
+inspections locally; it is not part of the embeddable Django app.
 
 ```python
 from crawler.service import inspect_website
@@ -36,7 +38,8 @@ backend/
 
 ## Development
 
-Requires Python 3.13. No database, broker, or Node toolchain.
+Requires Python 3.13. The backend needs no database or broker. Node.js is
+required only to run the optional React demo.
 
 ```bash
 cd backend
@@ -45,6 +48,29 @@ pytest -q            # 223 tests — network and DB access are blocked/mocked
 pytest -q -m live    # optional: live tests against rdap.org / badssl.com / crt.sh
 ruff check .
 ```
+
+### Run the React demo
+
+In one terminal, start the local Django API:
+
+```bash
+cd backend
+python manage.py runserver
+```
+
+In another terminal, start the React UI:
+
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+Open the local URL printed by Vite (usually `http://localhost:5173`). The UI
+proxies inspection requests to Django at `http://127.0.0.1:8000`. The local
+development settings allow unauthenticated API requests; do not expose this
+development server publicly. A real portal must provide its own authorization
+as described in [INTEGRATION.md](INTEGRATION.md).
 
 Optional JS rendering (heavy, off by default): `pip install playwright`,
 `python -m playwright install --with-deps chromium`, run with `RENDER_ENABLED=1`.

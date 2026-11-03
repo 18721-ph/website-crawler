@@ -27,9 +27,9 @@ backend/
 ```
 
 
-| Removed | Why |
+| Not included in the crawler app | Why |
 |---|---|
-| React frontend, nginx, SPA-serving views | Portal owns the UI; a new frontend will be built inside the portal |
+| Portal frontend, nginx, SPA-serving views | The portal owns its production UI. The repository's `frontend/` is a standalone local demo only and is not part of the Django app or portal deployment. |
 | `gateway` app (JWT handoff, sessions, origin lockdown, dev bypass) | Portal owns authentication/authorization |
 | Risk engine (`risk/`, `ScoringRuleset`, seeded rulesets) | Out of scope for the inspection capability |
 | All models (`Investigation`, `AuditLog`, `ScoringRuleset`) + 10 migrations + admin | Crawler must not persist crawl data; results are transient |
