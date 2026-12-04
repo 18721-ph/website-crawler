@@ -170,7 +170,7 @@ Playwright rendering is enabled). Therefore:
 * Only if your gateway/request timeout comfortably exceeds the crawl duration
   should you call it inline in a request (the optional bundled view does this).
 
-Do **not** re-add a second Celery/Redis stack for the crawler.
+Do **not** re-add a second Celery
 
 ## Required dependencies
 
@@ -242,6 +242,5 @@ CRAWLER_ORIGINS, INVESTIGATION_CACHE_HOURS, throttle rates, …) are gone.
    module; keeping a minimal one lets the suite run with
    `pip install -r requirements-dev.txt && pytest` (no Docker, no DB, no Redis).
 
-## Running the tests
 
 `
